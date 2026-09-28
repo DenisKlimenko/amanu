@@ -11,14 +11,21 @@ struct Amanu: ParsableCommand {
         subcommands: [
             Run.self, Setup.self, Doctor.self, Install.self, Sessions.self, FormatTranscripts.self,
             ProcessSession.self, TranscribeFile.self,
-            Record.self, AnalyticsCommand.self,
+            Record.self, AnalyticsCommand.self, MeetCommand.self,
         ],
         defaultSubcommand: Run.self
     )
 
+    /// A browser starts its native-messaging host with nothing but the
+    /// caller's origin on the command line, and a host manifest has nowhere to
+    /// put a subcommand. So an origin where a subcommand should be is the
+    /// Meet extension calling, and is routed to it.
     static func main() {
         let args = Runtime.meaningfulArguments(Array(CommandLine.arguments.dropFirst()))
-        main(args)
+        guard args.first?.hasPrefix("chrome-extension://") == true else {
+            return main(args)
+        }
+        main(["meet", "host"] + args)
     }
 }
 
