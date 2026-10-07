@@ -128,6 +128,7 @@ enum TranscriptVersions {
                 SessionState.Key.speakersDeferrals: nil, SessionState.Key.summaryDeferrals: nil,
                 SessionState.Key.transcriptionFailed: nil, SessionState.Key.transcriptionAttempts: nil,
                 SessionState.Key.transcriptionDeferred: nil,
+                SessionState.Key.transcriptionWaiting: nil,
             ])
             try fm.removeItem(at: dir.appendingPathComponent(requestFile))
         } catch {

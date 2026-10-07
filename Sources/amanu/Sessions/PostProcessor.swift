@@ -401,6 +401,7 @@ enum PostProcessor {
                 SessionState.Key.transcriptionFailed: nil,
                 SessionState.Key.transcriptionAttempts: nil,
                 SessionState.Key.transcriptionDeferred: nil,
+                SessionState.Key.transcriptionWaiting: nil,
             ])
             TranscriptionScratch.remove(in: dir, includingDerivedAudio: true)
             appendSessionLog("queued a new transcript version", to: dir)
