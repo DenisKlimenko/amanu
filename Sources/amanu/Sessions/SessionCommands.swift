@@ -32,7 +32,12 @@ struct Sessions: ParsableCommand {
             print("")
         }
         let outstanding = items.count { $0.isOutstanding }
-        print("\(items.count) session(s), \(outstanding) with work outstanding.")
+        let givenUp = items.count { $0.postProcessingFailed }
+        print("\(items.count) session(s), \(outstanding) with work outstanding"
+            + (givenUp > 0
+                ? ", \(givenUp) with names or summary given up — `amanu process <folder>` "
+                    + "tries again once the backend is fixed."
+                : "."))
     }
 }
 
