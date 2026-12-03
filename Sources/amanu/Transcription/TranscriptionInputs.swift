@@ -246,7 +246,7 @@ struct TranscriptionInputs {
             log("couldn't attribute speakers to tracks — keeping diarization labels")
         }
 
-        return segments.enumerated().map { index, segment in
+        let transcript = segments.enumerated().map { index, segment in
             Transcript.Segment(
                 speaker: names?[index] ?? segment.speaker ?? "speaker",
                 start_ms: Int(segment.start * 1000),
@@ -254,6 +254,108 @@ struct TranscriptionInputs {
                 text: segment.text
             )
         }
+        return await refillingCallTrackHoles(transcript)
+    }
+
+    /// `transcript` with each stretch the far end spoke in and it has
+    /// almost no words for (`CallTrackHoles`) asked for again from the call
+    /// track alone. Alone, because what the model hears first decides the
+    /// language it writes: asked with the room's Russian first, the 2026.12.02
+    /// monologue came back as Russian calques, and from the call track as the
+    /// Polish it was. Everything on that track is the far end, so it is
+    /// `them`; which of its lines the transcript lacks, and which of the far
+    /// end's few words already there they stand in for, a model reading the
+    /// conversation decides (`RefillJudge`). A repair: whatever goes wrong
+    /// leaves the transcript as it was, and says so in the log.
+    func refillingCallTrackHoles(
+        _ transcript: [Transcript.Segment]
+    ) async -> [Transcript.Segment] {
+        // Gemini is the engine that drops speech this way; another diarizing
+        // engine would be paid a second time for a loss nobody has seen it make.
+        guard engine is GeminiTranscriptionEngine,
+              let system = meta.track(for: "them"), meta.track(for: "me") != nil else {
+            return transcript
+        }
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-call-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        var call = audio.appendingPathComponent(system.file)
+        let offset = TimeInterval(system.offsetMs) / 1000
+        let holes: [Range<TimeInterval>]
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            if let channel = system.channel {
+                let extracted = scratch.appendingPathComponent("call.m4a")
+                try AudioChannelExtractor.extract(channel: channel, from: call, to: extracted)
+                call = extracted
+            }
+            holes = CallTrackHoles.find(
+                in: transcript, loud: try await AudioSlicer.audibleEachSecond(in: call),
+                offset: offset)
+        } catch {
+            log("could not check the transcript against the call track: \(error)")
+            return transcript
+        }
+        guard !holes.isEmpty else { return transcript }
+        // Checked before Gemini is paid for an answer nobody could judge.
+        guard !MeetingEgress.backends(for: .summary).isEmpty else {
+            log("the far end spoke in \(holes.count) stretches the transcript has almost nothing of; "
+                + "not asked again: \(RefillJudge.Failure.noModel)")
+            return transcript
+        }
+
+        // In order of start, which the judge's prompt reads it in and each
+        // splice keeps.
+        var result = transcript.sorted { $0.start_ms < $1.start_ms }
+        for (index, hole) in holes.enumerated() {
+            let stretch = "\(Transcript.clock(Int(hole.lowerBound * 1000)))–"
+                + "\(Transcript.clock(Int(hole.upperBound * 1000)))"
+            let excerpt = scratch.appendingPathComponent("hole-\(index).m4a")
+            let found: [TranscriptSegment]
+            do {
+                try await AudioSlicer.excerpt(
+                    call, from: hole.lowerBound - offset, to: hole.upperBound - offset, into: excerpt)
+                found = try await engine.transcribe(excerpt)
+            } catch {
+                log("the far end spoke in \(stretch) and the transcript has almost nothing of it; "
+                    + "asking the call track again failed: \(error)")
+                continue
+            }
+            guard !GeminiTranscriptionEngine.repeatsItself(found) else {
+                log("the far end spoke in \(stretch) and the transcript has almost nothing of it; "
+                    + "asked the call track again, the answer repeated one phrase")
+                continue
+            }
+            let start = Int(hole.lowerBound * 1000), end = Int(hole.upperBound * 1000)
+            let answer = found.map {
+                Transcript.Segment(
+                    speaker: "them",
+                    start_ms: start + Int($0.start * 1000),
+                    end_ms: start + Int($0.end * 1000),
+                    text: $0.text)
+            }
+            let removable = RefillJudge.removable(in: result, start: start, end: end, answer: answer)
+            let verdict: RefillJudge.Verdict
+            do {
+                verdict = try await RefillJudge.ask(RefillJudge.prompt(
+                    result, start: start, end: end, removable: removable, answer: answer))
+            } catch {
+                // Every model on the route failed: the next stretch would be
+                // paid to Gemini and then refused the same way.
+                let rest = holes.count - index - 1
+                log("the far end spoke in \(stretch) and the transcript has almost nothing of it; "
+                    + "asked the call track again, but nothing judged the answer, so it stays out"
+                    + (rest > 0 ? ", and \(rest) more not asked" : "") + ": \(error)")
+                break
+            }
+            let spliced = RefillJudge.splice(
+                result, removable: removable, answer: answer, verdict: verdict)
+            result = spliced.transcript
+            log("the far end spoke in \(stretch) and the transcript has almost nothing of it; "
+                + "asked the call track again: \(spliced.added) of \(answer.count) lines added, "
+                + "\(spliced.dropped) replaced" + (verdict.why.map { ": \($0)" } ?? ""))
+        }
+        return result
     }
 }
 

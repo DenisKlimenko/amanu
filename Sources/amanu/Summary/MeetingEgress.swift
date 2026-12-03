@@ -4,7 +4,7 @@ import Foundation
 /// Where the words of a meeting may be sent, decided in one place for every
 /// pass that hands them to a language model.
 ///
-/// There are two such passes, naming the speakers and summarizing, and they
+/// There were two such passes, naming the speakers and summarizing, and they
 /// used to decide separately. Naming defaulted to `auto` whatever the summary
 /// said, so a person who picked Ollama in setup precisely so that nothing left
 /// this Mac still had every transcript read by the `claude` CLI first — and
@@ -21,6 +21,9 @@ import Foundation
 ///   backend of its own. With summaries off and no backend of its own, naming
 ///   asks no model at all: the person recording is still named from the
 ///   account, which needs nobody.
+/// - Judging what the call track gave for a hole in the transcript
+///   (`RefillJudge`) goes where the summary goes, and with summaries off the
+///   hole is not asked for again.
 ///
 /// Anything new that wants to show a model a transcript asks here first.
 enum MeetingEgress {
