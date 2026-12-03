@@ -347,6 +347,13 @@ enum AudioSlicer {
     static func audibleSeconds(
         in source: URL, from start: TimeInterval, to end: TimeInterval
     ) async throws -> Int {
+        try await audibleEachSecond(in: source, from: start, to: end).count { $0 }
+    }
+
+    /// Whether each second of `from`–`to` in `source` peaks at speech level.
+    static func audibleEachSecond(
+        in source: URL, from start: TimeInterval = 0, to end: TimeInterval = .infinity
+    ) async throws -> [Bool] {
         try await Task.detached(priority: .utility) {
             let file: AVAudioFile
             do {
@@ -359,8 +366,8 @@ enum AudioSlicer {
                 pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(rate))
             else { throw SliceError.unreadable(source, nil) }
             file.framePosition = min(file.length, AVAudioFramePosition(start * rate))
-            let last = min(file.length, AVAudioFramePosition(end * rate))
-            var seconds = 0
+            let last = end.isFinite ? min(file.length, AVAudioFramePosition(end * rate)) : file.length
+            var seconds: [Bool] = []
             while file.framePosition < last {
                 buffer.frameLength = 0
                 do {
@@ -370,9 +377,7 @@ enum AudioSlicer {
                     throw SliceError.unreadable(source, error)
                 }
                 guard buffer.frameLength > 0 else { break }
-                if let peak = AudioLevel.peak(of: buffer), peak > AudioLevel.speechThreshold {
-                    seconds += 1
-                }
+                seconds.append((AudioLevel.peak(of: buffer) ?? 0) > AudioLevel.speechThreshold)
             }
             return seconds
         }.value
