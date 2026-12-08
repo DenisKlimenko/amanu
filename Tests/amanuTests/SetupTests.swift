@@ -604,6 +604,26 @@ struct SetupTests {
         #expect(note.contains("open Amanu"))
     }
 
+    /// The threshold under the auto-record switch is a setting. Set to
+    /// nothing, nothing is thrown away, and the line must not say otherwise.
+    @Test("The auto-record line names the discard threshold only when there is one")
+    func autoRecordNoteFollowsMinDuration() {
+        #expect(SetupForm.autoRecordNote(minDuration: 45).contains("shorter than 45 seconds"))
+        #expect(SetupForm.autoRecordNote(minDuration: 1).contains("shorter than 1 second "))
+        #expect(!SetupForm.autoRecordNote(minDuration: 0).contains("thrown away"))
+    }
+
+    /// The row copies its detail into the switch's VoiceOver help when it is
+    /// built, and this detail is only filled in afterwards, from the config.
+    @Test("The auto-record switch keeps its line as VoiceOver help", .freshHome)
+    @MainActor
+    func autoRecordSwitchKeepsHelp() throws {
+        let form = SetupForm()
+        defer { form.stop() }
+        let toggle = try Self.control(NSSwitch.self, "auto-record", in: form.view)
+        #expect(toggle.accessibilityHelp()?.contains("lets go") == true)
+    }
+
     /// The window used to ask for a two-letter code in a text field, which
     /// nobody could answer from the window and which accepted anything typed
     /// into it. What replaced it has to keep the code out of sight and the
