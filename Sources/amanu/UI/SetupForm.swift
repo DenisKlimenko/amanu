@@ -878,11 +878,22 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
             title: SetupLayout.title(localised(
                 "Start recording automatically when a call app takes the mic",
                 "Начинать запись, когда приложение звонка берёт микрофон")),
-            detail: SetupLayout.detail(
-                localised(
-                    "And stop when it lets go. A call shorter than 45 seconds is thrown away.",
-                    "И заканчивать, когда отпустит. Звонок короче 45 секунд выбрасывается."),
-                lines: 2, width: 520))
+            detail: autoRecordDetail)
+    }
+
+    private let autoRecordDetail = SetupLayout.detail("", lines: 2, width: 520)
+
+    /// The line under the auto-record switch. How short a call has to be to
+    /// be thrown away is a setting, and this used to name the default to
+    /// everybody — including whoever had set it to nothing and was keeping
+    /// every call.
+    nonisolated static func autoRecordNote(minDuration: TimeInterval) -> String {
+        let stop = localised("And stop when it lets go.", "И заканчивать, когда отпустит.")
+        let n = Int(minDuration)
+        guard n > 0 else { return stop }
+        return stop + " " + localised(
+            "A call shorter than \(n) second\(n == 1 ? "" : "s") is thrown away.",
+            "Звонок короче \(n) \(n % 10 == 1 && n % 100 != 11 ? "секунды" : "секунд") выбрасывается.")
     }
 
     private func analyticsRow() -> NSView {
@@ -2035,6 +2046,10 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
 
         let autoRecordOn = Config.flag(.autoRecordEnabled, in: config)
         autoRecord.state = autoRecordOn ? .on : .off
+        autoRecordDetail.stringValue = Self.autoRecordNote(minDuration: Config.autoRecord().minDuration)
+        // The row copied its detail into the switch's help when it was built,
+        // and this one was still empty then.
+        autoRecord.setAccessibilityHelp(autoRecordDetail.stringValue)
         analytics.state = AnalyticsIdentity.isEnabled() ? .on : .off
 
         let problems = showsConfigProblems ? Config.problems() : []
