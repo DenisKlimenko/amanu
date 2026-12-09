@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 
@@ -61,6 +62,12 @@ struct DiskFull: Error {}
 
 @MainActor
 struct RecordingSessionTests {
+    @Test("The system tap can start before any application plays audio")
+    func systemTapDoesNotWaitForPlayback() {
+        let description = SystemAudioRecorder.aggregateDescription(tapUUID: UUID())
+        #expect(description[kAudioAggregateDeviceTapAutoStartKey] as? Bool == false)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("amanu-session-\(UUID().uuidString)", isDirectory: true)

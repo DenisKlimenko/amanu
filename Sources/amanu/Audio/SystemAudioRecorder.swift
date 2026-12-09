@@ -238,13 +238,23 @@ final class SystemAudioRecorder {
         return format
     }
 
-    private func createAggregateDevice(tapUUID: UUID) throws {
-        let desc: [String: Any] = [
+    /// The aggregate the tap is read through. TapAutoStart stays off: with it
+    /// on, the aggregate's IO waits for a tapped process to start playing,
+    /// and on a MacBook Air on its own microphone and speakers (macOS 26.5)
+    /// the microphone's `AudioDeviceStart` in this process waited behind it,
+    /// so a recording begun in silence kept both tracks empty until something
+    /// played or the recording stopped — 19.8 s and 37.8 s in two takes, with
+    /// `register_autostart_context` in coreaudiod's log. Off, its
+    /// `AudioDeviceStart` returned in 13–25 ms on that Mac and on a MacBook
+    /// Air on macOS 27.2 with AirPods as the output, and the
+    /// microphone's right after it.
+    static func aggregateDescription(tapUUID: UUID) -> [String: Any] {
+        [
             kAudioAggregateDeviceNameKey: "amanu-tap",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapAutoStartKey: false,
             kAudioAggregateDeviceSubDeviceListKey: [] as [[String: Any]],
             kAudioAggregateDeviceTapListKey: [
                 [
@@ -253,6 +263,10 @@ final class SystemAudioRecorder {
                 ]
             ],
         ]
+    }
+
+    private func createAggregateDevice(tapUUID: UUID) throws {
+        let desc = Self.aggregateDescription(tapUUID: tapUUID)
         var newAggregateID = AudioObjectID(kAudioObjectUnknown)
         let status = AudioHardwareCreateAggregateDevice(desc as CFDictionary, &newAggregateID)
         guard status == noErr else { throw RecorderError.aggregateCreationFailed(status) }
@@ -288,6 +302,8 @@ final class SystemAudioRecorder {
         }
         guard status == noErr, let procID else { throw RecorderError.ioProcCreationFailed(status) }
 
+        // With TapAutoStart off this really starts the IO, here on main,
+        // instead of registering it for later (see `aggregateDescription`).
         status = AudioDeviceStart(aggregateID, procID)
         guard status == noErr else { throw RecorderError.deviceStartFailed(status) }
     }
