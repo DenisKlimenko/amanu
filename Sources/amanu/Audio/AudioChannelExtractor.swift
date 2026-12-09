@@ -41,16 +41,9 @@ enum AudioChannelExtractor {
 
         try? FileManager.default.removeItem(at: destination)
         func writeExtracted() throws {
-            let output = try AVAudioFile(
-                forWriting: destination,
-                settings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: inputFormat.sampleRate,
-                    AVNumberOfChannelsKey: 1,
-                    AVEncoderBitRateKey: 64_000,
-                ],
-                commonFormat: .pcmFormatFloat32,
-                interleaved: false)
+            // The slicer's writer, because an archive of two 16 kHz tracks is
+            // 16 kHz too, and a fixed 64 kbit/s is refused for its mono channel.
+            let output = try AudioSlicer.aacFile(forWriting: destination, format: monoFormat)
             let block = AVAudioFrameCount(inputFormat.sampleRate)
             guard let sourceBuffer = AVAudioPCMBuffer(
                 pcmFormat: inputFormat, frameCapacity: block),

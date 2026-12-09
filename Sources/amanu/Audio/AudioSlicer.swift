@@ -71,6 +71,31 @@ enum AudioSlicer {
         return max(60, seconds)
     }
 
+    /// A new AAC file at `url` for audio in `format`: at 64 kbit/s, the rate
+    /// pieces have always been cut at, from 32 kHz up, and at the encoder's
+    /// own choice below that. Apple's encoder refuses 64 for 16 kHz mono,
+    /// the rate offline echo cancellation hands the mix over at, which failed
+    /// every such meeting long enough to be cut on its first piece, and every
+    /// stretch of a shorter one asked for again. The mix itself is written at
+    /// the encoder's choice, so a piece at the same choice is as big as the
+    /// stretch of mix it came from, which OpenAI's piece length counts on.
+    ///
+    /// Upstream asks 32 kbit/s a channel below 32 kHz and 64 above, and
+    /// retries without a bitrate when that is refused. That would double
+    /// every piece of a stereo archive sent again, and pieces of a 16 kHz mix
+    /// at 32 come out a third bigger than the mix's own rate predicts.
+    static func aacFile(forWriting url: URL, format: AVAudioFormat) throws -> AVAudioFile {
+        var settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+        ]
+        if format.sampleRate >= 32_000 { settings[AVEncoderBitRateKey] = 64_000 }
+        return try AVAudioFile(
+            forWriting: url, settings: settings,
+            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+    }
+
     // MARK: -
 
     private static func sliceNow(
@@ -149,23 +174,10 @@ enum AudioSlicer {
         through buffer: AVAudioPCMBuffer,
         to url: URL
     ) throws -> AVAudioFramePosition {
-        let format = file.processingFormat
         try? FileManager.default.removeItem(at: url)
         let output: AVAudioFile
         do {
-            output = try AVAudioFile(
-                forWriting: url,
-                settings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: format.sampleRate,
-                    AVNumberOfChannelsKey: format.channelCount,
-                    // The same 64k mono the mix itself is written at:
-                    // re-encoding at a lower rate would shrink the upload
-                    // and cost accuracy on exactly the audio that needs it.
-                    AVEncoderBitRateKey: 64_000,
-                ],
-                commonFormat: format.commonFormat,
-                interleaved: format.isInterleaved)
+            output = try aacFile(forWriting: url, format: file.processingFormat)
         } catch {
             throw SliceError.unwritable(url, error)
         }
