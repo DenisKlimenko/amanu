@@ -388,10 +388,10 @@ enum SettingsSchema {
                           + "ту модель, на которую настроен Claude Code."),
                   .text, default: "claude-opus-5"),
             Entry(["summary", "openai_model"],
-                  localised("OpenAI model", "Модель OpenAI"),
+                  localised("OpenAI API model", "Модель OpenAI API"),
                   localised(
-                      "Used by the codex CLI and the OpenAI API.",
-                      "Для codex CLI и для OpenAI API."),
+                      "Used by the OpenAI API. Codex uses its own configured model.",
+                      "Для OpenAI API. Codex использует модель из собственных настроек."),
                   .text, default: "gpt-5"),
             Entry(["summary", "openai_base_url"],
                   localised("OpenAI-compatible Base URL", "Base URL OpenAI-compatible API"),
