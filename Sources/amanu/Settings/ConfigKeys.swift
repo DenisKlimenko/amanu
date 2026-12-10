@@ -60,7 +60,7 @@ extension Config {
         case autoRecordIgnoreApps = "auto_record.ignore_apps"
         case systemAudio = "system_audio"
         case calendar
-        case excludedCalendarIDs = "excluded_calendar_ids"
+        case calendars
         case dockIcon = "dock_icon"
         case menuBarIcon = "menu_bar_icon"
         case window

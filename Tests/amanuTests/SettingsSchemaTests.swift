@@ -217,8 +217,6 @@ struct SettingsSchemaTests {
             .filter(\.askedInSetup)
             .map { $0.path.joined(separator: ".") })
         #expect(held == [
-            // The calendar picker under Access.
-            "excluded_calendar_ids",
             // The switch at the foot of the form.
             "auto_record.enabled",
             // Both transcription switches off.
@@ -478,7 +476,7 @@ struct SettingsSchemaTests {
                     let value = entry.defaultValue as? String
                     #expect(value != nil && options.contains(value!),
                             "\(entry.path) default isn't one of its options")
-                case .text, .multilineText, .list:
+                case .text, .multilineText, .list, .calendars:
                     #expect(entry.defaultValue is String,
                             "\(entry.path) default should be shown as text")
                 }
@@ -523,6 +521,8 @@ struct SettingsWindowTests {
                 #expect(popup?.itemTitles == options, "\(entry.path) is missing options")
             case .number, .text, .multilineText, .list:
                 #expect(control is NSTextField, "\(entry.path) should be a text field")
+            case .calendars:
+                #expect(control is CalendarChecklist, "\(entry.path) should be a checklist")
             }
         }
     }

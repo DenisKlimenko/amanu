@@ -523,8 +523,11 @@ enum Config {
         flag(.calendar, in: load())
     }
 
-    static func excludedCalendarIDs() -> Set<String> {
-        Set(list(.excludedCalendarIDs, in: load()) ?? [])
+    /// The calendars a recording may be named after by its time, each written
+    /// the way `MeetingCalendars.key` writes it. Nil when the file names
+    /// none, which means every calendar; an empty list means none.
+    static func meetingCalendars() -> [String]? {
+        list(.calendars, in: load())
     }
 
     /// Show amanu in the Dock (and in ⌘-Tab) rather than running as a

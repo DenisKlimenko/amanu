@@ -505,10 +505,6 @@ only explicit decisions (including a chosen language mode). A compact example:
   still stay excluded. Turn it on in Advanced settings; turning it off restores
   the configured call list. An explicit `apps: []` in the config also accepts
   any app, while clearing the list field in Settings restores the standard list.
-- In **Settings → Setup → Access → Calendar → Choose Calendars…**, uncheck calendars
-  to skip their events when naming recordings or starting them from calendar
-  events. All calendars are used by default. Amanu stores the unchecked
-  calendars in `excluded_calendar_ids`.
 - `speaker_names.*` covers `enabled`, `backend`, and `model`. Naming sends
   the transcript wherever `summary.backend` does, and to no model when
   summaries are off, unless `speaker_names.backend` names a backend of its own.
@@ -547,6 +543,13 @@ only explicit decisions (including a chosen language mode). A compact example:
   `transcript_echo_filter` removes proven duplicate far-end speech later;
   `system_audio` is `app` or `all`; `calendar` controls meeting context; and
   `user_name` replaces “me” in named transcripts.
+- `calendars` lists the calendars a recording may be named after by the time
+  it starts, or started from with `auto_record.calendar`, each written as its
+  account and its name the way Calendar.app's sidebar groups them —
+  `"Work/me@example.com"`. Absent, every calendar counts; `[]` means none.
+  A calendar added to the Mac later stays out until it is ticked under
+  Settings → Advanced → Meeting calendars, and a Meet call finds its own
+  event in any calendar whatever the list says.
 - `interface_language` is `auto`, `en`, or `ru`. `dock_icon`, `menu_bar_icon`,
   and `window` control where Amanu appears.
 

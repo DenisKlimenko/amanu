@@ -126,11 +126,6 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
         grantedNote: localised("allowed", "разрешено"),
         optional: true)
     private lazy var calendarStore = EKEventStore()
-    private let calendarPicker: NSPopover = {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        return popover
-    }()
     /// Fired when calendar access is granted from this form, so a running
     /// `CalendarWatcher` can start matching events without waiting for relaunch.
     var onCalendarGranted: (() -> Void)?
@@ -379,7 +374,6 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
     /// to stop one partway, and a bar put away is not a download abandoned.
     /// `reload` puts the bar back.
     func stop() {
-        calendarPicker.performClose(nil)
         detectToolsTask?.cancel()
         detectToolsTask = nil
         parakeetProgress?.invalidate()
@@ -973,7 +967,7 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
         launchRow.onAct = { [weak self] in self?.startAtLogin() }
         micRow.onAct = { [weak self] in Task { await self?.askMicrophone() } }
         audioRow.onAct = { [weak self] in Task { await self?.testSystemAudio() } }
-        calendarRow.onAct = { [weak self] in self?.calendarAction() }
+        calendarRow.onAct = { [weak self] in Task { await self?.askCalendar() } }
     }
 
     @objc private func linkClicked(_ sender: NSButton) {
@@ -1294,16 +1288,6 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
         let state = await SetupPermissions.requestMicrophone()
         if state == .denied { SetupPermissions.openSettings(.microphone) }
         refresh()
-    }
-
-    private func calendarAction() {
-        if calendarAccess == .granted {
-            guard !calendarPicker.isShown else { return }
-            calendarPicker.contentViewController = CalendarPicker(calendars: calendarStore.calendars(for: .event))
-            calendarRow.show(calendarPicker)
-        } else {
-            Task { await askCalendar() }
-        }
     }
 
     private func askCalendar() async {
@@ -1980,11 +1964,7 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
                     "Зарегистрировать себя может только Amanu.app, а это голая сборка."))
         }
         micRow.update(SetupPermissions.microphone())
-        let calendarState = calendarAccess
-        calendarRow.update(
-            calendarState,
-            action: calendarState == .granted
-                ? localised("Choose Calendars…", "Выбрать календари…") : nil)
+        calendarRow.update(calendarAccess)
 
         if toneRefused, isRecording?() != true { toneRefused = false }
         switch systemAudio {
