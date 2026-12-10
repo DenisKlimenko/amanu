@@ -467,14 +467,19 @@ actor GeminiTranscriptionEngine: TranscriptionEngine {
     // MARK: - shaping
 
     /// Where one request's response is cached: named for the model, the way
-    /// in, the languages sent, the length that decided the cut, how many
-    /// pieces there are, and which piece — or which part of one — it is.
+    /// in, the languages sent, the length that decided the cut, how the cuts
+    /// fall, how many pieces there are, and which piece — or which part of
+    /// one — it is.
+    ///
+    /// How the cuts fall because `AudioSlicer` once cut at the length itself
+    /// and now cuts in a pause before it: a piece cached under the old cuts
+    /// covers other seconds than the piece of the same number now.
     func cacheURL(in dir: URL, audio: URL, suffix: String?, of count: Int) -> URL {
         ProviderCache.url(
             in: dir, provider: .gemini,
             parts: [
                 audio.lastPathComponent, model, apiKey != nil ? "api-key" : "vertex",
-                languages.joined(separator: ","), "\(pieceLength)", "\(count)",
+                languages.joined(separator: ","), "\(pieceLength)", "pause-cut", "\(count)",
             ],
             suffix: suffix)
     }
