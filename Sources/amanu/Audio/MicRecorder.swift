@@ -9,13 +9,14 @@ import AmanuObjC
 import Foundation
 import os.lock
 
-/// Records the default input device to a mono PCM file via AVAudioEngine.
-/// Buffers stream straight to disk — nothing is held in memory, so
-/// session length is unbounded.
+/// Records the microphone to a mono PCM file. Buffers stream straight to
+/// disk — nothing is held in memory, so session length is unbounded.
 ///
 /// Raw capture is the default so recording never reroutes or attenuates what
-/// the person hears. With voice processing explicitly enabled, Apple's echo
-/// canceller subtracts speaker playback from the mic. VoiceProcessingIO is a
+/// the person hears. It reads the microphone itself, through an IO proc
+/// (`MicIOProc`) that is opened and stopped off main. With voice processing
+/// explicitly enabled, an AVAudioEngine runs Apple's echo canceller, which
+/// subtracts speaker playback from the mic. VoiceProcessingIO is a
 /// duplex unit, not an input effect: it
 /// needs a rendered output path and one explicit mono client format on both
 /// sides, or it silently delivers zeroed buffers (rca-001). A first-second
@@ -32,6 +33,10 @@ final class MicRecorder: @unchecked Sendable {
         case fileCreationFailed(Error)
         case formatUnsupported(AVAudioFormat)
         case noUsableInputDevice
+        case voiceProcessingUnavailable(Error)
+        case deviceUnreadable(AudioObjectID)
+        case ioProcCreationFailed(OSStatus)
+        case deviceStartFailed(OSStatus)
 
         var description: String {
             switch self {
@@ -39,6 +44,10 @@ final class MicRecorder: @unchecked Sendable {
             case .fileCreationFailed(let e): return "mic file creation failed: \(e)"
             case .formatUnsupported(let f): return "can't downmix mic format \(f)"
             case .noUsableInputDevice: return "no usable input device is available yet"
+            case .voiceProcessingUnavailable(let e): return "mic voice processing unavailable: \(e)"
+            case .deviceUnreadable(let d): return "can't read the input format of mic device \(d)"
+            case .ioProcCreationFailed(let s): return "mic IO proc creation failed (OSStatus \(s))"
+            case .deviceStartFailed(let s): return "mic device start failed (OSStatus \(s))"
             }
         }
     }
@@ -111,7 +120,20 @@ final class MicRecorder: @unchecked Sendable {
         }
     }
 
+    /// The voice-processing engine, while that is what is capturing. Raw
+    /// capture never builds one: an engine's input node joins the default
+    /// device's aggregate the moment it is touched, and that is where the
+    /// waits on AirPods were (see `MicIOProc`).
     private var engine: AVAudioEngine?
+    /// The raw capture, while that is what is capturing. Opened by a build
+    /// off main, and stopped off main too, because both can wait on the
+    /// device.
+    private var proc: MicIOProc?
+    /// Where a raw capture's device is looked at when it reports a change,
+    /// and where a retired one is stopped.
+    private let deviceQueue = DispatchQueue(label: "me.samat.amanu.mic-device")
+    /// Where raw capture's buffers are written, one at a time.
+    private let ioQueue = DispatchQueue(label: "me.samat.amanu.mic-io")
     private let rebuilds = RebuildRunner()
     private let liveAudio = LiveAudioBufferRelay()
     private var url: URL?
@@ -137,11 +159,11 @@ final class MicRecorder: @unchecked Sendable {
             sampleFormat: captureSampleFormat)
     }
 
-    // Thread-safe shared state: accessed from both the main thread and the
-    // audio-tap callback (background audio thread) without further sync.
+    // Thread-safe shared state: accessed from the main thread, the build and
+    // device queues and the capture callbacks without further sync.
     private struct LockedState {
         var file: AVAudioFile?
-        /// What the taps write through. Replaced whenever `file` is, and
+        /// What capture writes through. Replaced whenever `file` is, and
         /// kept across a mid-session rebuild along with it.
         var writer: TrackWriter?
         var firstBufferAt: Date?
@@ -151,9 +173,16 @@ final class MicRecorder: @unchecked Sendable {
         var meter = AudioMeterPeak()
         var muted = false
         /// Every restart, and the dead span still open. Opened on the main
-        /// thread when capture is torn down, closed by the tap callback whose
+        /// thread when capture is torn down, closed by the callback whose
         /// buffer ends it.
         var log = RestartLog()
+        /// Which capture may write. Moved on whenever one is retired — by a
+        /// restart, or by stop — so that what its device still delivers on
+        /// the way down is dropped. Written after the gap opened for the
+        /// capture replacing it, a single such buffer would close that gap
+        /// before the new capture had delivered anything, and the track would
+        /// lose the time the restart took.
+        var generation = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: LockedState())
 
@@ -167,20 +196,21 @@ final class MicRecorder: @unchecked Sendable {
         }
     }
 
-    private var writer: TrackWriter? { state.withLockUnchecked { $0.writer } }
+    /// The writer, for buffers of the capture that is current — nil for one
+    /// that a restart or stop has retired since it started.
+    private func writer(for generation: Int) -> TrackWriter? {
+        state.withLockUnchecked { $0.generation == generation ? $0.writer : nil }
+    }
 
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
-    private(set) var firstBufferAt: Date? {
-        get { state.withLock { $0.firstBufferAt } }
-        set { state.withLock { $0.firstBufferAt = newValue } }
-    }
+    var firstBufferAt: Date? { state.withLock { $0.firstBufferAt } }
 
     /// Wall-clock time of the most recent captured buffer. When a device
-    /// reconfiguration kills the engine, the span from here to the restart is
+    /// reconfiguration stops capture, the span from here to the restart is
     /// written as silence so downstream timestamps stay wall-clock aligned.
-    /// Written from the tap callback and read on main during a restart, so it
-    /// belongs under the same lock as the rest.
+    /// Written from the capture callbacks and read on main during a restart,
+    /// so it belongs under the same lock as the rest.
     private var lastBufferAt: Date? {
         get { state.withLock { $0.lastBufferAt } }
         set { state.withLock { $0.lastBufferAt = newValue } }
@@ -242,6 +272,10 @@ final class MicRecorder: @unchecked Sendable {
     /// Whether the last attach bound a microphone other than the default —
     /// what `attachWithFallbacks` asks after a failure.
     private var boundChosenDevice = false
+    /// Whether capture has come up yet this session. What it first came up
+    /// as is what `capture` reports, and until it has, a retry of the start
+    /// is not a restart.
+    private var startedOnce = false
     /// Listener on the system default input, because a default that changes
     /// under a running engine changes nothing else: `AVAudioEngine` stays on
     /// the device it was built around and posts no notification at all.
@@ -289,10 +323,15 @@ final class MicRecorder: @unchecked Sendable {
         let existingFile: AVAudioFile?
         let followedCallApps: [String]
         let refused: RefusedDevices
+        /// The capture this build is for, in `LockedState.generation`'s count.
+        let generation: Int
     }
 
+    /// What a build brought up: the voice-processing engine, or for raw
+    /// capture the IO proc.
     private struct BuiltEngine: @unchecked Sendable {
-        let engine: AVAudioEngine
+        let engine: AVAudioEngine?
+        let proc: MicIOProc?
         let boundDevice: AudioObjectID?
         let boundChosenDevice: Bool
         let voiceProcessingEnabled: Bool
@@ -315,11 +354,17 @@ final class MicRecorder: @unchecked Sendable {
     /// listening to, falling back to the system default. Pass them again
     /// through `follow(callApps:)` when the session's idea of the call
     /// changes.
+    ///
+    /// Raw capture comes up off main, so for it this returns before it has:
+    /// it throws only when there is no microphone at all, and one that will
+    /// not start is asked again, while the watchdog reports a mic track that
+    /// is not growing.
     func start(writingTo url: URL, callApps: [String] = []) throws {
         guard !isRecording else { return }
         self.url = url
         followedCallApps = callApps
         requestedVoiceProcessing = Config.micVoiceProcessing()
+        startedOnce = false
         let token = rebuilds.invalidate()
         let snapshot = BuildSnapshot(
             voiceProcessing: requestedVoiceProcessing,
@@ -328,23 +373,19 @@ final class MicRecorder: @unchecked Sendable {
             url: url,
             existingFile: nil,
             followedCallApps: callApps,
-            refused: refused)
-        let built = try buildWithFallbacks(snapshot: snapshot) { [weak self] in
-            self?.rebuilds.isCurrent(token) ?? false
+            refused: refused,
+            generation: state.withLock { $0.generation })
+        if requestedVoiceProcessing {
+            let built = try buildWithFallbacks(snapshot: snapshot) { [weak self] in
+                self?.rebuilds.isCurrent(token) ?? false
+            }
+            commit(built, reusingFile: false)
+        } else {
+            guard routeTarget() != nil else { throw RecorderError.noUsableInputDevice }
+            restartPending = true
+            runRebuild(retiring: nil, snapshot: snapshot, restartIndex: nil, retryOnFailure: true)
         }
-        commit(built, reusingFile: false)
         isRecording = true
-        inputDevice = built.inputDevice
-        outputDevice = built.outputDevice
-        initialVoiceProcessing = built.voiceProcessingEnabled
-        finalVoiceProcessing = built.voiceProcessingEnabled
-        initialInputDevice = inputDevice
-        initialOutputDevice = outputDevice
-        if let format = file?.processingFormat {
-            captureSampleRate = format.sampleRate
-            captureChannels = Int(format.channelCount)
-            captureSampleFormat = Self.name(of: format.commonFormat)
-        }
         // A call app (FaceTime, Zoom) grabbing the mic reconfigures the input
         // device and stops the engine mid-session; without this observer the
         // track just ends there (2026.07.28: 1.7s mic on a 19min call).
@@ -416,8 +457,18 @@ final class MicRecorder: @unchecked Sendable {
             active.inputNode.removeTap(onBus: 0)
             Retiring(active).release()
         }
+        retire(proc)
+        proc = nil
+        // Nothing raw capture delivers from here on is written, however long
+        // its device takes to stop. A buffer already past that check may be
+        // writing, and is waited for.
+        let writer = state.withLockUnchecked { s -> TrackWriter? in
+            s.generation += 1
+            return s.writer
+        }
+        ioQueue.sync {}
         // Whatever a gap left queued belongs in the file before it is let go,
-        // and with the tap removed nothing more can be added.
+        // and nothing more can be added to it now.
         writer?.drain()
         file = nil
         lastBufferAt = nil
@@ -447,12 +498,44 @@ final class MicRecorder: @unchecked Sendable {
             Self.retireEngine(old)
         }
         engine = built.engine
+        proc = built.proc
         boundDevice = built.boundDevice
         boundChosenDevice = built.boundChosenDevice
         refused = built.refused
         attachedReusingFile = reusingFile
         attachedAt = Date()
         finalVoiceProcessing = built.voiceProcessingEnabled
+        if !startedOnce { noteStarted(built) }
+    }
+
+    /// Capture is up for the first time this session: what it came up as is
+    /// what `capture` reports for the start. For raw capture that is after
+    /// `start` has returned.
+    private func noteStarted(_ built: BuiltEngine) {
+        startedOnce = true
+        inputDevice = built.inputDevice
+        outputDevice = built.outputDevice
+        initialVoiceProcessing = built.voiceProcessingEnabled
+        initialInputDevice = inputDevice
+        initialOutputDevice = outputDevice
+        if let format = file?.processingFormat {
+            captureSampleRate = format.sampleRate
+            captureChannels = Int(format.channelCount)
+            captureSampleFormat = Self.name(of: format.commonFormat)
+        }
+    }
+
+    /// Stop a raw capture that is no longer wanted, off main and after
+    /// whatever is already queued for its device.
+    private func retire(_ old: MicIOProc?) {
+        guard let old else { return }
+        deviceQueue.async { old.stop() }
+    }
+
+    /// Let go of what a build brought up that nobody will use.
+    private static func discard(_ built: BuiltEngine) {
+        if let engine = built.engine { retireEngine(engine) }
+        built.proc?.stop()
     }
 
     private static func retireEngine(_ old: AVAudioEngine) {
@@ -467,8 +550,10 @@ final class MicRecorder: @unchecked Sendable {
     }
 
     /// Build a fresh `AVAudioEngine`, bind its input device, install its tap,
-    /// and start capture. Safe to run off the main thread during mid-session
-    /// rebuilds so a wedged `-[AVAudioEngine inputNode]` cannot freeze the app.
+    /// and start capture — or, for raw capture, open an IO proc on the
+    /// microphone instead (`openRaw`). Safe to run off the main thread during
+    /// mid-session rebuilds so a wedged `-[AVAudioEngine inputNode]` cannot
+    /// freeze the app.
     private func buildEngine(
         snapshot: BuildSnapshot,
         voiceProcessing: Bool,
@@ -489,6 +574,11 @@ final class MicRecorder: @unchecked Sendable {
             guard targetUsable || fallbackUsable else {
                 throw RecorderError.noUsableInputDevice
             }
+        }
+        guard voiceProcessing else {
+            return try openRaw(
+                snapshot: snapshot, wanted: wanted, fallback: fallback,
+                refused: &refused, boundChosenDevice: &boundChosenDevice)
         }
 
         let candidate = AVAudioEngine()
@@ -513,18 +603,18 @@ final class MicRecorder: @unchecked Sendable {
             }
         }
 
-        var voice = voiceProcessing
-        if voice {
-            do {
-                try input.setVoiceProcessingEnabled(true)
-                input.voiceProcessingOtherAudioDuckingConfiguration =
-                    .init(enableAdvancedDucking: false, duckingLevel: .min)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8
-                ))
-                voice = false
-            }
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            FileHandle.standardError.write(Data(
+                "warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8
+            ))
+            // Raw capture is not this engine's to do; the next attempt opens
+            // it on the same microphone, which has refused nothing.
+            boundChosenDevice = false
+            throw RecorderError.voiceProcessingUnavailable(error)
         }
 
         do {
@@ -539,14 +629,12 @@ final class MicRecorder: @unchecked Sendable {
                 throw RecorderError.formatUnsupported(inputFormat)
             }
 
-            if voice {
-                try Self.guarded {
-                    candidate.connect(candidate.mainMixerNode, to: candidate.outputNode, format: monoFormat)
-                }
-                try installVoiceTap(on: input, format: monoFormat, reusingFile: existing != nil)
-            } else {
-                try installRawTap(on: input, inputFormat: inputFormat, monoFormat: monoFormat)
+            try Self.guarded {
+                candidate.connect(candidate.mainMixerNode, to: candidate.outputNode, format: monoFormat)
             }
+            try installVoiceTap(
+                on: input, format: monoFormat, reusingFile: existing != nil,
+                generation: snapshot.generation)
 
             if existing == nil {
                 guard isCurrent() else {
@@ -587,6 +675,7 @@ final class MicRecorder: @unchecked Sendable {
             FileHandle.standardError.write(Data(report.utf8))
             return BuiltEngine(
                 engine: candidate,
+                proc: nil,
                 boundDevice: boundDevice,
                 boundChosenDevice: boundChosenDevice,
                 voiceProcessingEnabled: voiceEnabled,
@@ -625,15 +714,13 @@ final class MicRecorder: @unchecked Sendable {
     /// cancellation for the rest of the call — the exact failure this restart
     /// path exists to prevent.
     private func installVoiceTap(
-        on input: AVAudioInputNode, format: AVAudioFormat, reusingFile: Bool
+        on input: AVAudioInputNode, format: AVAudioFormat, reusingFile: Bool, generation: Int
     ) throws {
         let checkFrames = Int(format.sampleRate * (reusingFile ? 3 : 1))
         let liveness = LivenessState()
         try Self.guarded {
             input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-                guard let self, let writer = self.writer else { return }
-                if self.firstBufferAt == nil { self.firstBufferAt = Date() }
-                self.lastBufferAt = Date()
+                guard let self, let writer = self.writer(for: generation) else { return }
 
                 if !liveness.settled {
                     let frames = Int(buffer.frameLength)
@@ -646,22 +733,30 @@ final class MicRecorder: @unchecked Sendable {
                     if liveness.frames >= checkFrames {
                         liveness.settled = true
                         if liveness.peak == 0 {
-                            DispatchQueue.main.async { self.fallBackToRaw() }
+                            DispatchQueue.main.async { self.fallBackToRaw(from: generation) }
                             return
                         }
                     }
                 }
 
-                self.writeTracked(buffer, to: writer)
+                self.writeTracked(buffer, to: writer, generation: generation)
             }
         }
     }
 
     /// Write one captured buffer, recording its level on the way through and
-    /// substituting silence while paused. Both taps funnel through here so the
-    /// pause and the level tracking can't diverge between the two paths.
-    private func writeTracked(_ buffer: AVAudioPCMBuffer, to writer: TrackWriter) {
-        let silence = pendingGap(before: buffer, rate: writer.file.processingFormat.sampleRate)
+    /// substituting silence while paused. Both paths funnel through here so
+    /// the pause, the meter and the level tracking can't diverge between
+    /// them. `skipped` is audio of the device's that went by unread just
+    /// before this buffer, in the track's frames, written as silence to keep
+    /// the track on the wall clock.
+    private func writeTracked(
+        _ buffer: AVAudioPCMBuffer, to writer: TrackWriter, generation: Int,
+        skipped: AVAudioFrameCount = 0
+    ) {
+        guard let silence = pendingGap(
+            before: buffer, rate: writer.file.processingFormat.sampleRate, generation: generation
+        ) else { return }
         let peak = AudioLevel.peak(of: buffer)
         let muted: Bool = state.withLock { s in
             if let peak {
@@ -678,50 +773,176 @@ final class MicRecorder: @unchecked Sendable {
             guard let silent = AudioLevel.silence(like: buffer) else { return }
             outgoing = silent
         }
-        writer.write(outgoing, after: silence)
+        writer.write(outgoing, after: silence + skipped)
         liveAudio.forward(outgoing)
     }
 
-    /// Raw path: tap at the device's native format and downmix to mono. Same
-    /// sample rate on both sides, so the one-shot convert applies.
-    private func installRawTap(
-        on input: AVAudioInputNode,
-        inputFormat: AVAudioFormat,
-        monoFormat: AVAudioFormat
-    ) throws {
-        guard let converter = Self.downmixConverter(from: inputFormat, to: monoFormat) else {
-            throw RecorderError.formatUnsupported(inputFormat)
+    // MARK: - raw capture
+
+    /// Raw path: open an IO proc on the microphone the call is on, or on the
+    /// default one, create the track if the session has none yet, and start
+    /// the device writing to it. Runs where the build runs — off main, but
+    /// for a start that asked for voice processing and had to give it up.
+    ///
+    /// A microphone of our choosing that will not start is not asked again
+    /// for a while, as `buildEngine` treats one; one that has gone away has
+    /// refused nothing.
+    private func openRaw(
+        snapshot: BuildSnapshot, wanted: AudioObjectID?, fallback: AudioObjectID?,
+        refused: inout RefusedDevices, boundChosenDevice: inout Bool
+    ) throws -> BuiltEngine {
+        var device = fallback
+        if let wanted, wanted != fallback,
+           !snapshot.checkInputUsability || AudioDevices.isUsableInput(wanted) {
+            device = wanted
+            boundChosenDevice = true
         }
-        let sameRate = inputFormat.sampleRate == monoFormat.sampleRate
-        let ratio = monoFormat.sampleRate / inputFormat.sampleRate
-        try Self.guarded {
-            input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-                guard let self, let writer = self.writer else { return }
-                if self.firstBufferAt == nil { self.firstBufferAt = Date() }
-                self.lastBufferAt = Date()
-                let capacity = AVAudioFrameCount(Double(buffer.frameCapacity) * ratio) + 64
-                guard let mono = AVAudioPCMBuffer(
-                    pcmFormat: monoFormat,
-                    frameCapacity: capacity
-                ) else { return }
-                do {
-                    if sameRate {
-                        try converter.convert(to: mono, from: buffer)
-                    } else {
-                        // Post-reconfigure the device can come back at a new rate;
-                        // the one-shot convert only handles equal rates.
-                        try Self.convertResampling(buffer, to: mono, using: converter)
-                    }
-                } catch {
-                    FileHandle.standardError.write(Data("mic downmix failed: \(error)\n".utf8))
-                    return
-                }
-                self.writeTracked(mono, to: writer)
+        guard let device else { throw RecorderError.noUsableInputDevice }
+        let name = AudioDevices.name(of: device) ?? "device \(device)"
+        do {
+            let opened = try MicIOProc(device: device)
+            let input = opened.format
+            let (mono, converter) = try claimTrack(
+                for: input, at: snapshot.url!, generation: snapshot.generation)
+            let generation = snapshot.generation
+            try opened.start(
+                on: ioQueue,
+                changed: { [weak self, weak opened] in
+                    guard let self, let opened else { return }
+                    self.deviceQueue.async { self.checkDevice(opened) }
+                },
+                body: { [weak self] buffer, missed in
+                    self?.writeRaw(
+                        buffer, missed: missed, as: mono, converter: converter,
+                        generation: generation)
+                })
+            if boundChosenDevice {
+                FileHandle.standardError.write(Data(
+                    "mic: recording \(name), the microphone the call is on\n".utf8))
             }
+            FileHandle.standardError.write(Data(
+                "mic: voiceProcessing=false device=\(name) input=\(input) track=\(mono)\n".utf8))
+            return BuiltEngine(
+                engine: nil,
+                proc: opened,
+                boundDevice: device,
+                boundChosenDevice: boundChosenDevice,
+                voiceProcessingEnabled: false,
+                inputDevice: AudioDevices.name(of: device) ?? AudioDevices.defaultInputName(),
+                outputDevice: AudioDevices.defaultOutputName(),
+                refused: refused)
+        } catch {
+            if boundChosenDevice, !(error is CancellationError), AudioDevices.isAlive(device) {
+                refused.refuse(device, at: Date())
+            }
+            throw error
         }
     }
 
-    /// The converter the raw tap folds the device's channels into mono with.
+    /// The track a raw capture of `input` writes, and the converter into it:
+    /// the session's open file, or one created now. Settled in the same lock
+    /// in which a stop or a restart retires a capture, so one retired while
+    /// its device opened gets neither and throws `CancellationError`. Looked
+    /// at apart from that check, the file could already have been let go by
+    /// a stop: the open created it again, over the meeting in it, and then
+    /// deleted it as a file nobody wanted.
+    func claimTrack(
+        for input: AVAudioFormat, at url: URL, generation: Int
+    ) throws -> (mono: AVAudioFormat, converter: AVAudioConverter) {
+        try state.withLockUnchecked { s in
+            guard s.generation == generation else { throw CancellationError() }
+            // Mid-session the rate is the open file's, not the device's: the
+            // device may well come back at another rate (48k built-in, 24k
+            // AirPods) and the file's format is the one thing that cannot
+            // change. `convertResampling` makes up the difference.
+            guard let mono = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: s.file?.processingFormat.sampleRate ?? input.sampleRate,
+                channels: 1,
+                interleaved: false
+            ), let converter = Self.downmixConverter(from: input, to: mono)
+            else { throw RecorderError.formatUnsupported(input) }
+            if s.file != nil { return (mono, converter) }
+            do {
+                let created = try AVAudioFile(
+                    forWriting: url,
+                    settings: AudioFormats.pcmSettings(sampleRate: mono.sampleRate, channels: 1),
+                    commonFormat: mono.commonFormat,
+                    interleaved: mono.isInterleaved)
+                s.file = created
+                s.writer = TrackWriter(file: created, label: "mic")
+            } catch {
+                throw RecorderError.fileCreationFailed(error)
+            }
+            return (mono, converter)
+        }
+    }
+
+    /// One buffer of raw capture, on `ioQueue`: the device's channels folded
+    /// into the track at the file's rate, after silence for the device's
+    /// frames that were `missed` before it.
+    private func writeRaw(
+        _ buffer: AVAudioPCMBuffer, missed: AVAudioFrameCount, as mono: AVAudioFormat,
+        converter: AVAudioConverter, generation: Int
+    ) {
+        guard let writer = writer(for: generation) else { return }
+        let ratio = mono.sampleRate / buffer.format.sampleRate
+        guard let track = AVAudioPCMBuffer(
+            pcmFormat: mono,
+            frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        ) else { return }
+        do {
+            if ratio == 1 {
+                try converter.convert(to: track, from: buffer)
+            } else {
+                // The device came back at another rate than the file's, and
+                // the one-shot convert only handles equal rates.
+                try Self.convertResampling(buffer, to: track, using: converter)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("mic downmix failed: \(error)\n".utf8))
+            return
+        }
+        writeTracked(
+            track, to: writer, generation: generation,
+            skipped: AVAudioFrameCount(Double(missed) * ratio))
+    }
+
+    /// On `deviceQueue`: whether raw capture still has the device it was
+    /// opened on, in the shape it was opened in. Asked on every change the
+    /// device reports, and on every buffer of a shape the proc was not opened
+    /// for; only a no goes to main, which rebuilds.
+    private func checkDevice(_ opened: MicIOProc) {
+        let device = opened.device
+        // Taken before the device is looked at, so that an alarm raised while
+        // it is being looked at is not lifted by what was seen.
+        let alarms = opened.alarms
+        let gone = !AudioDevices.isAlive(device)
+        if !gone, MicIOProc.format(of: device)?.isEqual(opened.format) == true {
+            opened.trust(asOf: alarms)
+            return
+        }
+        DispatchQueue.main.async { [self] in deviceChanged(opened, gone: gone) }
+    }
+
+    /// The microphone under raw capture went away, or changed shape. Rebuilt
+    /// at once for a new shape, whose buffers cannot be read as the old one,
+    /// and after a moment for a device that went away, so that the route has
+    /// settled on whatever replaces it.
+    private func deviceChanged(_ changed: MicIOProc, gone: Bool) {
+        guard isRecording, !restartPending, changed === proc else { return }
+        FileHandle.standardError.write(Data(
+            "mic: \(inputDevice ?? "the microphone") \(gone ? "went away" : "changed format") — restarting capture\n".utf8
+        ))
+        restartPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + (gone ? 0.5 : 0)) { [weak self] in
+            self?.restartCapture()
+        }
+    }
+
+    // MARK: -
+
+    /// The converter the raw path folds the device's channels into mono with.
     ///
     /// Multichannel audio interfaces (such as an RME Babyface) present every
     /// input with a discrete channel layout; `AVAudioConverter` maps no input
@@ -926,14 +1147,12 @@ final class MicRecorder: @unchecked Sendable {
         }
         let retiringEngine = engine
         engine = nil
+        retire(proc)
+        proc = nil
         // The gap is only marked here, not written: the first buffer of the
-        // new engine is the only thing that knows how long the dead span
+        // new capture is the only thing that knows how long the dead span
         // really was.
-        let now = Date()
-        let (index, recent) = state.withLock { s in
-            let index = s.log.open(at: now, lastBufferAt: s.lastBufferAt)
-            return (index, s.log.recent(within: Self.stormWindow, of: now))
-        }
+        let (index, recent) = retireCapture(at: Date())
         let storming = recent >= Self.stormLimit
         if storming {
             FileHandle.standardError.write(Data(
@@ -948,12 +1167,30 @@ final class MicRecorder: @unchecked Sendable {
             url: url,
             existingFile: file,
             followedCallApps: followedCallApps,
-            refused: refused)
+            refused: refused,
+            generation: state.withLock { $0.generation })
         runRebuild(
             retiring: retiringEngine,
             snapshot: snapshot,
             restartIndex: index,
             retryOnFailure: true)
+    }
+
+    /// Retire the capture that is going — nothing it still delivers is
+    /// written from here on — and open the gap that the first buffer of the
+    /// next one closes. Returns that restart's place in the log, and how many
+    /// others began within the storm window. Before capture has come up, or
+    /// written anything, there is no restart to log: a retry of the start is
+    /// not a route change, and nothing has been recorded to measure a gap
+    /// from.
+    func retireCapture(at now: Date) -> (index: Int?, recent: Int) {
+        let started = startedOnce
+        return state.withLock { s in
+            s.generation += 1
+            guard started || s.lastBufferAt != nil else { return (nil, 0) }
+            let index = s.log.open(at: now, lastBufferAt: s.lastBufferAt)
+            return (index, s.log.recent(within: Self.stormWindow, of: now))
+        }
     }
 
     private func runRebuild(
@@ -971,16 +1208,19 @@ final class MicRecorder: @unchecked Sendable {
                     _ = oldBox?.release()
                 }
                 guard let self, isCurrent() else { throw CancellationError() }
+                // A retired raw capture's device stops there, and like an
+                // engine's it is given back before the next one is asked for.
+                self.deviceQueue.sync {}
                 return try self.buildWithFallbacks(snapshot: snapshot, isCurrent: isCurrent)
             },
             discardStale: { built in
-                Self.retireEngine(built.engine)
+                Self.discard(built)
             },
             complete: { [weak self] result, _ in
                 guard let self, self.isRecording else {
                     if case .success(let built) = result {
                         DispatchQueue.global(qos: .utility).async {
-                            Self.retireEngine(built.engine)
+                            Self.discard(built)
                         }
                     }
                     self?.restartPending = false
@@ -998,6 +1238,10 @@ final class MicRecorder: @unchecked Sendable {
                             output: built.outputDevice,
                             voice: built.voiceProcessingEnabled)
                     }
+                    // Every route check while capture came up was held off by
+                    // `restartPending`, so a microphone the call moved to
+                    // meanwhile has not been followed yet.
+                    self.checkRoute()
                 case .failure(let error):
                     guard retryOnFailure else {
                         self.restartPending = false
@@ -1048,14 +1292,27 @@ final class MicRecorder: @unchecked Sendable {
 
     /// Close an open gap ahead of the first buffer that follows it: the
     /// frames of silence for the span between the last buffer of the old
-    /// engine and the start of the audio this one carries, so the track keeps
-    /// its place on the wall clock. The writer puts them in the file off this
-    /// thread.
-    private func pendingGap(before buffer: AVAudioPCMBuffer, rate: Double) -> AVAudioFrameCount {
+    /// capture and the start of the audio this one carries, so the track
+    /// keeps its place on the wall clock. The writer puts them in the file
+    /// off this thread.
+    ///
+    /// Nil when the capture `buffer` came from has been retired: such a
+    /// buffer is not written at all, and decided in the same lock that would
+    /// close the gap, so it cannot close the one opened for its successor.
+    /// The buffer times are kept here too, for buffers that are written and
+    /// no others: stamped before this check, a buffer a restart retired in
+    /// between would move the start of its gap past audio never written.
+    private func pendingGap(
+        before buffer: AVAudioPCMBuffer, rate: Double, generation: Int
+    ) -> AVAudioFrameCount? {
         let carried = Double(buffer.frameLength) / buffer.format.sampleRate
-        return state.withLock { s -> AVAudioFrameCount in
+        return state.withLock { s -> AVAudioFrameCount? in
+            guard s.generation == generation else { return nil }
+            let now = Date()
+            if s.firstBufferAt == nil { s.firstBufferAt = now }
+            s.lastBufferAt = now
             let index = s.log.openIndex
-            guard let gap = s.log.close(now: Date(), carried: carried) else { return 0 }
+            guard let gap = s.log.close(now: now, carried: carried) else { return 0 }
             let padded = min(gap, Self.longestPad)
             if padded < gap, let index { s.log.notePadded(padded, forEntry: index) }
             return Self.silenceFrames(gap: padded, sampleRate: rate)
@@ -1074,8 +1331,12 @@ final class MicRecorder: @unchecked Sendable {
     /// The voice-processing route delivered digital silence: tear the engine
     /// down and restart raw, discarding the silent prefix so the track's
     /// timestamps start at real audio.
-    private func fallBackToRaw() {
-        guard isRecording, !restartPending else { return }
+    private func fallBackToRaw(from generation: Int) {
+        // Only for the engine that found it: a restart may have replaced that
+        // engine since, or be replacing it now.
+        guard isRecording, !restartPending, engine != nil,
+              state.withLock({ $0.generation }) == generation
+        else { return }
         voiceProcessingFailed = true
         restartPending = true
         FileHandle.standardError.write(Data(
@@ -1087,8 +1348,7 @@ final class MicRecorder: @unchecked Sendable {
         if attachedReusingFile {
             // Mid-session the "silent prefix" is a meeting. Keep the file and
             // the wall clock; give up only the cancellation.
-            let now = Date()
-            let index = state.withLock { $0.log.open(at: now, lastBufferAt: $0.lastBufferAt) }
+            let (index, _) = retireCapture(at: Date())
             let snapshot = BuildSnapshot(
                 voiceProcessing: false,
                 reusingFile: true,
@@ -1096,7 +1356,8 @@ final class MicRecorder: @unchecked Sendable {
                 url: url,
                 existingFile: file,
                 followedCallApps: followedCallApps,
-                refused: refused)
+                refused: refused,
+                generation: state.withLock { $0.generation })
             runRebuild(
                 retiring: retiringEngine,
                 snapshot: snapshot,
@@ -1105,8 +1366,18 @@ final class MicRecorder: @unchecked Sendable {
             return
         }
 
-        file = nil
-        firstBufferAt = nil
+        // The engine goes with its file: nothing it still delivers is
+        // written, and no gap is measured from its last buffer, or the new
+        // file would open with that much silence ahead of a start time that
+        // is its first raw buffer's.
+        let generation = state.withLockUnchecked { s in
+            s.generation += 1
+            s.file = nil
+            s.writer = nil
+            s.firstBufferAt = nil
+            s.lastBufferAt = nil
+            return s.generation
+        }
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
@@ -1117,7 +1388,8 @@ final class MicRecorder: @unchecked Sendable {
             url: url,
             existingFile: nil,
             followedCallApps: followedCallApps,
-            refused: refused)
+            refused: refused,
+            generation: generation)
         runRebuild(
             retiring: retiringEngine,
             snapshot: snapshot,
