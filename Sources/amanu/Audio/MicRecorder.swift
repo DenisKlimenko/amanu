@@ -522,6 +522,13 @@ final class MicRecorder: @unchecked Sendable {
         attachedAt = Date()
         finalVoiceProcessing = built.voiceProcessingEnabled
         if !startedOnce { noteStarted(built) }
+        // A change the device reported while it was coming up reached main
+        // before this did, found it not yet the capture, and was let go —
+        // leaving a proc that may read nothing until its device is looked at
+        // again. So it is looked at again now.
+        if let opened = built.proc {
+            deviceQueue.async { [self] in checkDevice(opened) }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDeadline) { [weak self] in
             self?.restartIfSilent()
         }
