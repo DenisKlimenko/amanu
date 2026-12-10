@@ -22,7 +22,7 @@ struct MicIOProcTests {
     /// What an IO proc gets from the built-in microphone while `avconferenced`
     /// has it: one stream of three interleaved channels. AVAudioFormat will
     /// not describe that without a layout, and the track still has to be
-    /// channel 0.
+    /// channel 0, ten times louder.
     @Test func threeInterleavedChannelsFromAProcMakeAMonoTrackOfTheFirst() throws {
         let description = AudioStreamBasicDescription(
             mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
@@ -33,6 +33,7 @@ struct MicIOProcTests {
         #expect(AVAudioFormat(streamDescription: &plain) == nil)
         let three = try #require(MicIOProc.format(description))
         #expect(three.channelCount == 3)
+        #expect(MicRecorder.rawGain(for: three) == 10)
 
         let samples = UnsafeMutablePointer<Float>.allocate(capacity: 480 * 3)
         defer { samples.deallocate() }
@@ -52,8 +53,9 @@ struct MicIOProcTests {
         let converter = try #require(MicRecorder.downmixConverter(from: three, to: mono))
         let track = try #require(AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 480))
         try converter.convert(to: track, from: device)
+        MicRecorder.amplify(track, by: MicRecorder.rawGain(for: three))
         #expect(track.frameLength == 480)
-        #expect(abs(track.floatChannelData![0][479] - 0.05) < 0.001)
+        #expect(abs(track.floatChannelData![0][479] - 0.5) < 0.001)
     }
 
     /// A microphone that has gone — AirPods back in their case — has no

@@ -235,6 +235,15 @@ play, and on 20 August 2026 it did — the far end at −3 dB on our own track f
 35 minutes, loud enough to be voted onto our side of the meeting by speaker
 attribution. `.issues/rca-003`.
 
+**The built-in microphone can come back as three bare capsules.** While
+another process runs Apple's voice processing on it — `avconferenced`, for a
+FaceTime call or one handed over from the iPhone — the microphone is three
+channels with no positions. `MicRecorder.downmixConverter` takes channel 0,
+and the voice is on it, but as one bare capsule without the gain of the
+ordinary stream, so the raw path writes that shape ten times louder
+(`MicRecorder.rawGain`); `input_channels` in `mic_capture` and `mic_restarts`
+says when the microphone was in it.
+
 **The silence pad belongs after the attach, not before it.** Only the first
 buffer of the new engine knows how long the route was actually down; starting
 a device costs hundreds of milliseconds beyond the last buffer of the old one.

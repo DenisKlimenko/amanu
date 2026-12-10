@@ -45,7 +45,7 @@ final class MicIOProc: @unchecked Sendable {
     /// What a running proc listens for: the device going away, and the two
     /// ways its input changes shape underneath — another rate (AirPods
     /// between their modes) and another channel count (the built-in
-    /// microphone while `avconferenced` has it).
+    /// microphone while `avconferenced` has it; see `MicRecorder.rawGain`).
     private static let watched: [(AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
         (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
         (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),

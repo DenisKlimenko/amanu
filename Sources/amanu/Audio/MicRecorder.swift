@@ -75,6 +75,8 @@ final class MicRecorder: @unchecked Sendable {
         var inputNow: String?
         var outputWas: String?
         var outputNow: String?
+        /// Channels the microphone came back with; see `Capture.inputChannels`.
+        var inputChannels: Int?
 
         func meta(iso: ISO8601DateFormatter) -> [String: Any] {
             var fields: [String: Any] = ["at": iso.string(from: at)]
@@ -85,6 +87,7 @@ final class MicRecorder: @unchecked Sendable {
             if let inputNow { fields["input_now"] = inputNow }
             if let outputWas { fields["output_was"] = outputWas }
             if let outputNow { fields["output_now"] = outputNow }
+            if let inputChannels { fields["input_channels"] = inputChannels }
             return fields
         }
     }
@@ -102,6 +105,12 @@ final class MicRecorder: @unchecked Sendable {
         let sampleRate: Double?
         let channels: Int?
         let sampleFormat: String?
+        /// Channels the microphone came in, where `channels` is the track's
+        /// and always one. Three is the built-in microphone while another
+        /// process runs voice processing on it, the shape `rawGain(for:)`
+        /// amplifies — and the only trace of it that lasts: the format line
+        /// goes to a stderr nobody keeps when macOS launches the app.
+        let inputChannels: Int?
 
         var meta: [String: Any] {
             var fields: [String: Any] = [
@@ -116,6 +125,7 @@ final class MicRecorder: @unchecked Sendable {
             if let sampleRate { fields["sample_rate_hz"] = Int(sampleRate.rounded()) }
             if let channels { fields["channels"] = channels }
             if let sampleFormat { fields["sample_format"] = sampleFormat }
+            if let inputChannels { fields["input_channels"] = inputChannels }
             return fields
         }
     }
@@ -143,6 +153,7 @@ final class MicRecorder: @unchecked Sendable {
     private var finalVoiceProcessing = false
     private var initialInputDevice: String?
     private var initialOutputDevice: String?
+    private var initialInputChannels: Int?
     private var captureSampleRate: Double?
     private var captureChannels: Int?
     private var captureSampleFormat: String?
@@ -156,7 +167,8 @@ final class MicRecorder: @unchecked Sendable {
             outputDevice: initialOutputDevice,
             sampleRate: captureSampleRate,
             channels: captureChannels,
-            sampleFormat: captureSampleFormat)
+            sampleFormat: captureSampleFormat,
+            inputChannels: initialInputChannels)
     }
 
     // Thread-safe shared state: accessed from the main thread, the build and
@@ -338,6 +350,8 @@ final class MicRecorder: @unchecked Sendable {
         let inputDevice: String?
         let outputDevice: String?
         let refused: RefusedDevices
+        /// The channels the microphone came in; see `Capture.inputChannels`.
+        let inputChannels: Int
     }
 
     private final class LivenessState: @unchecked Sendable {
@@ -523,6 +537,7 @@ final class MicRecorder: @unchecked Sendable {
         initialVoiceProcessing = built.voiceProcessingEnabled
         initialInputDevice = inputDevice
         initialOutputDevice = outputDevice
+        initialInputChannels = built.inputChannels
         if let format = file?.processingFormat {
             captureSampleRate = format.sampleRate
             captureChannels = Int(format.channelCount)
@@ -686,7 +701,8 @@ final class MicRecorder: @unchecked Sendable {
                 voiceProcessingEnabled: voiceEnabled,
                 inputDevice: AudioDevices.name(of: boundDevice) ?? AudioDevices.defaultInputName(),
                 outputDevice: AudioDevices.defaultOutputName(),
-                refused: refused)
+                refused: refused,
+                inputChannels: Int(inputFormat.channelCount))
         } catch {
             if boundChosenDevice, let boundDevice {
                 refused.refuse(boundDevice, at: Date())
@@ -810,6 +826,7 @@ final class MicRecorder: @unchecked Sendable {
             let (mono, converter) = try claimTrack(
                 for: input, at: snapshot.url!, generation: snapshot.generation)
             let generation = snapshot.generation
+            let gain = Self.rawGain(for: input)
             try opened.start(
                 on: ioQueue,
                 changed: { [weak self, weak opened] in
@@ -818,7 +835,7 @@ final class MicRecorder: @unchecked Sendable {
                 },
                 body: { [weak self] buffer, missed in
                     self?.writeRaw(
-                        buffer, missed: missed, as: mono, converter: converter,
+                        buffer, missed: missed, as: mono, converter: converter, gain: gain,
                         generation: generation)
                 })
             if boundChosenDevice {
@@ -835,7 +852,8 @@ final class MicRecorder: @unchecked Sendable {
                 voiceProcessingEnabled: false,
                 inputDevice: AudioDevices.name(of: device) ?? AudioDevices.defaultInputName(),
                 outputDevice: AudioDevices.defaultOutputName(),
-                refused: refused)
+                refused: refused,
+                inputChannels: Int(input.channelCount))
         } catch {
             if boundChosenDevice, !(error is CancellationError), AudioDevices.isAlive(device) {
                 refused.refuse(device, at: Date())
@@ -884,11 +902,12 @@ final class MicRecorder: @unchecked Sendable {
     }
 
     /// One buffer of raw capture, on `ioQueue`: the device's channels folded
-    /// into the track at the file's rate, after silence for the device's
-    /// frames that were `missed` before it.
+    /// into the track at the file's rate, louder where it is a bare capsule
+    /// (`rawGain`), after silence for the device's frames that were `missed`
+    /// before it.
     private func writeRaw(
         _ buffer: AVAudioPCMBuffer, missed: AVAudioFrameCount, as mono: AVAudioFormat,
-        converter: AVAudioConverter, generation: Int
+        converter: AVAudioConverter, gain: Float, generation: Int
     ) {
         guard let writer = writer(for: generation) else { return }
         let ratio = mono.sampleRate / buffer.format.sampleRate
@@ -908,6 +927,7 @@ final class MicRecorder: @unchecked Sendable {
             FileHandle.standardError.write(Data("mic downmix failed: \(error)\n".utf8))
             return
         }
+        Self.amplify(track, by: gain)
         writeTracked(
             track, to: writer, generation: generation,
             skipped: AVAudioFrameCount(Double(missed) * ratio))
@@ -965,6 +985,35 @@ final class MicRecorder: @unchecked Sendable {
             converter.channelMap = [0]
         }
         return converter
+    }
+
+    /// How much louder the raw path writes what it reads: ten times, +20 dB,
+    /// for the three-channel shape, and as it comes otherwise.
+    ///
+    /// Those three channels are the built-in microphone's capsules before the
+    /// beamforming and gain that make its ordinary one-channel stream, the
+    /// shape it takes while another process runs Apple's voice processing on
+    /// it — `avconferenced`, for a FaceTime call or one handed over from the
+    /// iPhone. That process does both for itself — `avconferenced` logs a
+    /// 36.5 dB input gain — and nothing does either for us, so channel 0
+    /// alone sits about 20 dB under the ordinary stream. On 30 September 2026
+    /// one call's mic floor rose that much at the restart where the call left
+    /// `avconferenced`, and our side of four such calls sat at −54 to −56 dBFS
+    /// against −30 in a browser call. The far end, which a bare capsule hears
+    /// as well as it hears us, comes up with it: level with our voice, and
+    /// over `SpeakerAttribution`'s speech floor.
+    ///
+    /// ponytail: recognised by channel count, with one fixed gain, both
+    /// measured on one MacBook Air (M1). If another Mac's capsule clips or
+    /// stays quiet, the upgrade is a gain per model.
+    static func rawGain(for input: AVAudioFormat) -> Float {
+        input.channelCount == 3 ? 10 : 1
+    }
+
+    /// Multiply the track's samples by `gain`, held to full scale.
+    static func amplify(_ buffer: AVAudioPCMBuffer, by gain: Float) {
+        guard gain != 1, let samples = buffer.floatChannelData?[0] else { return }
+        for i in 0..<Int(buffer.frameLength) { samples[i] = min(1, max(-1, samples[i] * gain)) }
     }
 
     /// Run an AVFAudio call that reports failure by raising an Objective-C
@@ -1275,7 +1324,8 @@ final class MicRecorder: @unchecked Sendable {
                             restartIndex,
                             input: built.inputDevice,
                             output: built.outputDevice,
-                            voice: built.voiceProcessingEnabled)
+                            voice: built.voiceProcessingEnabled,
+                            channels: built.inputChannels)
                     }
                     // Every route check while capture came up was held off by
                     // `restartPending`, so a microphone the call moved to
@@ -1311,11 +1361,14 @@ final class MicRecorder: @unchecked Sendable {
 
     /// Record what the route changed into, for meta.json and the run log.
     /// `gap_ms` is filled in by the first buffer, whenever that lands.
-    private func noteRestart(_ index: Int, input: String?, output: String?, voice: Bool) {
+    private func noteRestart(
+        _ index: Int, input: String?, output: String?, voice: Bool, channels: Int
+    ) {
         let (inputWas, outputWas) = (inputDevice, outputDevice)
         state.withLock {
             $0.log.update(index) { restart in
                 restart.voiceProcessing = voice
+                restart.inputChannels = channels
                 restart.inputWas = inputWas
                 restart.inputNow = input
                 restart.outputWas = outputWas
