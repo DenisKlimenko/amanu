@@ -253,6 +253,17 @@ stopped, change dismissed as ours, mic silent until the next route change
 happened along. What the window is for is buying time to ask the only question
 that has an answer: five seconds after the attach, are buffers still arriving?
 
+A rebuilt capture can also run and deliver nothing. On 2 October 2026 a
+restart that followed Meet to the built-in microphone, made while the AirPods
+were changing mode, started without an error, and from then on Core Audio
+dropped every cycle of the microphone — `AUHAL::AUIOProc: mono buffer too small
+(512 > 480)`, 94 times a second. No configuration change was posted, so
+nothing restarted it. It did not reproduce by changing a device's buffer size,
+with a bind in between or without: what AirPods do in the middle of a mode
+change is the missing piece. `MicRecorder.restartIfSilent` asks, five seconds
+after every attach and on every route check, whether running capture has
+delivered anything, and rebuilds it if not.
+
 ## The microphone has to be followed; it is not inherited
 
 `AVAudioEngine` binds to the default input when it starts and stays there.
@@ -438,6 +449,9 @@ reasoning alone. Worth knowing before trusting any of them in front of someone.
   `docs/testing/setup-window-manual-checklist.md` — a recording with real
   microphone speech and real playback, checked by ear; a permission denied and
   re-granted; a recordings folder moved into Documents.
+- **Rebuilding capture that delivers nothing.** The decision is tested; the
+  dead engine it is for has been seen once, in the log of a call on 2 October
+  2026, and never made to happen since.
 - **The mic's retreats against a real device.** A call app on a microphone
   that refuses `setDeviceID`, or whose engine will not start, is now given up
   for the default and not asked again for a minute, then two, up to fifteen;
