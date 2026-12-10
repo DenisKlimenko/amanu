@@ -286,32 +286,48 @@ enum MeetSpeakers {
 
     // MARK: - a session
 
-    /// Apply the timeline to a session's freshly merged segments, record the
-    /// names it yields in `speakers.json`, and return the segments to keep.
+    /// What the timeline makes of a session's freshly merged segments: the far
+    /// end split into one label per person Meet saw speak, and their names.
+    /// Nil when Meet has nothing for this call.
     ///
-    /// Runs before `transcript.json` is written, so the transcript's first
-    /// rendering already carries the names, and the naming pass that follows
-    /// only asks a model about whoever Meet could not place.
-    static func apply(
-        to segments: [Transcript.Segment],
+    /// Worked out before `transcript.json` is written, so the transcript
+    /// carries the labels; `record` writes the names once it is committed,
+    /// and the naming pass that follows only asks a model about whoever Meet
+    /// could not place.
+    static func attribution(
+        of segments: [Transcript.Segment],
         session dir: URL,
-        timeline: URL = directory,
-        log: (String) -> Void
-    ) -> [Transcript.Segment] {
+        timeline: URL = directory
+    ) -> (segments: [Transcript.Segment], names: [String: String])? {
         guard let origin = originMs(of: dir), let last = segments.map(\.end_ms).max() else {
-            return segments
+            return nil
         }
         // Our own tile, when the extension could not tell it was ours: the
         // name on it is the one the naming pass would give the mic track.
         let owner = SpeakerNamer.ownerName()
         let turns = turns(in: timeline, from: origin, to: origin + last)
             .filter { $0.name == nil || $0.name != owner?.name }
-        guard let result = attribute(segments, turns: turns, originMs: origin) else {
-            return segments
-        }
+        return attribute(segments, turns: turns, originMs: origin)
+    }
 
+    /// Writes what `attribution` found into speakers.json. Only once the
+    /// transcript is committed: committing a new version of one leaves
+    /// speakers.json with the names a person gave, and Meet's, written before,
+    /// went with the rest.
+    ///
+    /// A name somebody gave the far end does not outlive the transcript it was
+    /// given in. Meet's letters follow who speaks first in each transcript, so
+    /// in a new version `them B` can be someone else, and a name kept on the
+    /// letter would be put on them.
+    static func record(
+        _ result: (segments: [Transcript.Segment], names: [String: String]),
+        session dir: URL,
+        log: (String) -> Void
+    ) {
+        let owner = SpeakerNamer.ownerName()
         var names = SpeakerNames.read(from: dir) ?? SpeakerNames()
-        for (label, name) in result.names where names.speakers[label]?.source != .manual {
+        names.speakers = names.speakers.filter { !isFarEnd($0.key) }
+        for (label, name) in result.names {
             names.speakers[label] = SpeakerNames.Entry(name: name, source: .meet)
         }
         // The naming pass only runs over a session with no speakers.json, so
@@ -326,11 +342,10 @@ enum MeetSpeakers {
             try names.write(to: dir)
         } catch {
             log("couldn't write Meet speaker names: \(error)")
-            return segments
+            return
         }
         log("Meet named " + result.names.sorted { $0.key < $1.key }
             .map { "\($0.key) → \($0.value)" }.joined(separator: ", "))
-        return result.segments
     }
 
     /// The wall-clock moment a session's transcript counts from. Sessions

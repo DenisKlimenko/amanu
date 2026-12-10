@@ -526,9 +526,8 @@ actor TranscriptionCoordinator {
         guard merged.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw EmptyTranscript()
         }
-        if !meta.isSingleSource {
-            merged = MeetSpeakers.apply(to: merged, session: dir) { log(dir, $0) }
-        }
+        let meet = meta.isSingleSource ? nil : MeetSpeakers.attribution(of: merged, session: dir)
+        if let meet { merged = meet.segments }
 
         let created = ISO8601DateFormatter()
         created.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -539,6 +538,12 @@ actor TranscriptionCoordinator {
             segments: merged
         )
         try TranscriptVersions.commit(transcript, to: dir)
+        // Meet's names go in once the transcript is committed — see
+        // `MeetSpeakers.record` — and the markdown is drawn again with them.
+        if let meet {
+            MeetSpeakers.record(meet, session: dir) { log(dir, $0) }
+            try? transcript.writeMarkdown(to: dir, names: SpeakerNames.read(from: dir))
+        }
         SessionState.update(dir, with: [
             StopHook.key: StopHook.owed,
             "transcription_input": engine.input.metadataName,

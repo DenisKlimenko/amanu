@@ -149,7 +149,7 @@ struct MeetSpeakersTests {
         #expect(MeetSpeakers.attribute(segments, turns: [], originMs: Self.origin) == nil)
     }
 
-    @Test("Names land in speakers.json as Meet's, around a name somebody typed")
+    @Test("Names land in speakers.json as Meet's, over a name somebody typed for the far end of an older transcript")
     func applyWritesSpeakers() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
@@ -171,16 +171,66 @@ struct MeetSpeakersTests {
         """.write(to: timeline.appendingPathComponent("\(Self.origin).jsonl"),
                   atomically: true, encoding: .utf8)
 
-        let segments = MeetSpeakers.apply(
-            to: [Self.seg("them", 0, 4.5), Self.seg("them", 5, 8.5)],
-            session: session, timeline: timeline, log: { _ in })
+        let result = try #require(MeetSpeakers.attribution(
+            of: [Self.seg("them", 0, 4.5), Self.seg("them", 5, 8.5)],
+            session: session, timeline: timeline))
+        // A transcript asked for again is committed first, and its commit
+        // keeps only the names a person gave; Meet's are written after it.
+        try Data("gemini".utf8).write(to: session.appendingPathComponent(TranscriptVersions.requestFile))
+        try TranscriptVersions.commit(
+            Transcript(engine: "gemini", model: "gemini-3.5-transcribe", created_at: "2026-12-10T00:00:00Z",
+                       segments: result.segments),
+            to: session)
+        MeetSpeakers.record(result, session: session, log: { _ in })
 
-        #expect(segments.map(\.speaker) == ["them A", "them B"])
+        #expect(result.segments.map(\.speaker) == ["them A", "them B"])
         let names = try #require(SpeakerNames.read(from: session))
         #expect(names.speakers["them A"]?.name == "Daniel")
         #expect(names.speakers["them A"]?.source == .meet)
-        #expect(names.speakers["them B"]?.name == "Саша")
-        #expect(names.speakers["them B"]?.source == .manual)
+        #expect(names.speakers["them B"]?.name == "Sam")
+        #expect(names.speakers["them B"]?.source == .meet)
+    }
+
+    @Test("A name typed for the far end does not move to someone else when a new transcript reletters the call")
+    func typedNameDoesNotMove() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        let session = root.appendingPathComponent("session", isDirectory: true)
+        let timeline = root.appendingPathComponent("meet", isDirectory: true)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: timeline, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try JSONSerialization.data(withJSONObject: ["origin_ms": Self.origin])
+            .write(to: session.appendingPathComponent("meta.json"))
+        try """
+        {"t":\(Self.origin),"speaking":[{"id":"s","name":"Sam"}]}
+        {"t":\(Self.origin + 1300),"speaking":[{"id":"d","name":"Daniel"}]}
+        {"t":\(Self.origin + 5000),"speaking":[{"id":"s","name":"Sam"}]}
+        {"t":\(Self.origin + 9000),"speaking":[]}
+        """.write(to: timeline.appendingPathComponent("\(Self.origin).jsonl"),
+                  atomically: true, encoding: .utf8)
+        func transcribe(_ segments: [Transcript.Segment]) throws -> [Transcript.Segment] {
+            let result = try #require(MeetSpeakers.attribution(of: segments, session: session, timeline: timeline))
+            try TranscriptVersions.commit(
+                Transcript(engine: "gemini", model: "gemini-3.5-transcribe", created_at: "2026-12-10T00:00:00Z",
+                           segments: result.segments),
+                to: session)
+            MeetSpeakers.record(result, session: session, log: { _ in })
+            return result.segments
+        }
+
+        // Daniel speaks first in the first transcript, so he is `them A`, and
+        // Sam, `them B`, is renamed by hand.
+        let first = try transcribe([Self.seg("them", 1.5, 4.5), Self.seg("them", 5, 8.5)])
+        #expect(first.map(\.speaker) == ["them A", "them B"])
+        PostProcessor.rename("them B", to: "Саша", in: session)
+
+        // The second one hears Sam first, and the letters swap.
+        try Data("gemini".utf8).write(to: session.appendingPathComponent(TranscriptVersions.requestFile))
+        let second = try transcribe([Self.seg("them", 0, 1), Self.seg("them", 1.5, 4.5), Self.seg("them", 5, 8.5)])
+        let names = try #require(SpeakerNames.read(from: session))
+        #expect(second.map { names.name(for: $0.speaker) } == ["Sam", "Daniel", "Sam"])
     }
 
     @Test("A call is in progress while the extension keeps reporting it, in any tab")
