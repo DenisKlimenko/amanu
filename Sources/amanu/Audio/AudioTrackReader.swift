@@ -41,6 +41,8 @@ final class AudioTrackReader: @unchecked Sendable {
     let length: AVAudioFramePosition
     /// Nothing left to read. Set only by reaching the file's length.
     private(set) var spent = false
+    /// Frames of the output, on the shared clock, this track puts nothing in.
+    private let silenced: [Range<AVAudioFramePosition>]
 
     private let file: AVAudioFile
     private let converter: AVAudioConverter
@@ -52,8 +54,17 @@ final class AudioTrackReader: @unchecked Sendable {
 
     /// Open `url` for reading at `rate`, starting `offset` seconds into the
     /// output. `rate` nil means the file's own rate — useful for asking a
-    /// source its rate before choosing one for several.
-    init(url: URL, rate: Double? = nil, offset: TimeInterval = 0) throws {
+    /// source its rate before choosing one for several. `channel` reads that
+    /// one channel of a file, one side of a stereo archive, rather than all
+    /// of them mixed down. `silenced` are stretches of the output, in seconds
+    /// on the shared clock, where the track reads as silence.
+    init(
+        url: URL,
+        rate: Double? = nil,
+        offset: TimeInterval = 0,
+        channel: Int? = nil,
+        silenced: [Range<TimeInterval>] = []
+    ) throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ReadError.unreadable(url, nil)
         }
@@ -66,16 +77,21 @@ final class AudioTrackReader: @unchecked Sendable {
         guard file.length > 0 else { throw ReadError.empty(url) }
         let input = file.processingFormat
         let rate = rate ?? input.sampleRate
-        guard
+        guard channel.map({ $0 >= 0 && $0 < Int(input.channelCount) }) ?? true,
             let format = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
             let converter = AVAudioConverter(from: input, to: format),
             let staging = AVAudioPCMBuffer(
                 pcmFormat: input, frameCapacity: AVAudioFrameCount(input.sampleRate))
         else { throw ReadError.unsupported(url) }
-        // Mix every channel into the one, rather than keep the first: the
-        // converter's default for fewer output channels is to drop the rest.
-        converter.downmix = true
+        // Mix every channel into the one, unless one was asked for, rather
+        // than keep the first: the converter's default for fewer output
+        // channels is to drop the rest.
+        if let channel {
+            converter.channelMap = [NSNumber(value: channel)]
+        } else {
+            converter.downmix = true
+        }
 
         self.url = url
         self.file = file
@@ -85,6 +101,10 @@ final class AudioTrackReader: @unchecked Sendable {
         sourceRate = input.sampleRate
         start = AVAudioFramePosition((max(0, offset) * rate).rounded())
         length = AVAudioFramePosition((Double(file.length) * rate / input.sampleRate).rounded(.up))
+        self.silenced = silenced.map {
+            AVAudioFramePosition(($0.lowerBound * rate).rounded())
+                ..< AVAudioFramePosition(($0.upperBound * rate).rounded())
+        }
     }
 
     /// Up to `frames` of mono audio, or nil once the file has been read to
@@ -156,6 +176,12 @@ final class AudioTrackReader: @unchecked Sendable {
         while filled < count, let chunk = try next(AVAudioFrameCount(count - filled)) {
             let samples = chunk.floatChannelData![0]
             let n = Int(chunk.frameLength)
+            let at = position + AVAudioFramePosition(filled)
+            for range in silenced {
+                let from = max(range.lowerBound, at)
+                let to = min(range.upperBound, at + AVAudioFramePosition(n))
+                if from < to { samples.advanced(by: Int(from - at)).update(repeating: 0, count: Int(to - from)) }
+            }
             if adding {
                 for i in 0..<n { destination[filled + i] += samples[i] }
             } else {

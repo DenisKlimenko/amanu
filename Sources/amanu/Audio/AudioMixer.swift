@@ -23,6 +23,12 @@ enum AudioMixer {
     struct Track: Sendable {
         let url: URL
         let offset: TimeInterval
+        /// One channel of the file, one side of a stereo archive, rather
+        /// than all of them.
+        var channel: Int? = nil
+        /// Stretches of the mix, in seconds on the shared clock, this track
+        /// is left out of.
+        var silenced: [Range<TimeInterval>] = []
     }
 
     enum MixError: Error, CustomStringConvertible {
@@ -85,7 +91,9 @@ enum AudioMixer {
                 commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
         else { throw MixError.noUsableTracks }
         let readers = try present.map {
-            try AudioTrackReader(url: $0.0.url, rate: rate, offset: $0.0.offset)
+            try AudioTrackReader(
+                url: $0.0.url, rate: rate, offset: $0.0.offset,
+                channel: $0.0.channel, silenced: $0.0.silenced)
         }
         let blockFrames = AVAudioFrameCount(rate)
 

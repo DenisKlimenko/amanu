@@ -93,12 +93,20 @@ enum SpeakerAttribution {
     ///
     /// `micOffset` / `systemOffset` are the tracks' start offsets on the mixed
     /// clock: a segment at mixed time T sits at T − offset inside its track.
+    ///
+    /// `micMuted`, on the mixed clock, is where the mix left the mic out
+    /// because it was muted in the call. Whatever the engine heard there came
+    /// in through the system track, so the mic reads as silent there: an echo
+    /// or a vacuum cleaner on it (2026.10.05-0905) cannot take the far end's
+    /// words. Its level and whether it recorded anything at all are still
+    /// taken from the whole track, so the mute moves nothing outside itself.
     static func resolve(
         segments: [TranscriptSegment],
         mic: URL,
         micOffset: TimeInterval,
         system: URL,
-        systemOffset: TimeInterval
+        systemOffset: TimeInterval,
+        micMuted: [Range<TimeInterval>] = []
     ) -> [String]? {
         let sharedArchive = mic.standardizedFileURL == system.standardizedFileURL
         guard !segments.isEmpty,
@@ -127,8 +135,12 @@ enum SpeakerAttribution {
         // end could account for is not us.
         //
         // The mic as recorded still answers whether it heard anything at all.
+        let muted = micMuted.map { ($0.lowerBound - micOffset)..<($0.upperBound - micOffset) }
         let ours = micEnvelope.withoutEcho(
             of: systemEnvelope, shift: Int(((micOffset - systemOffset) / bucket).rounded()))
+            .silenced(muted)
+        // The mic as the mix carried it.
+        let mixedMic = micEnvelope.silenced(muted)
 
         // First pass: whichever track is louder over the utterance spoke it.
         //
@@ -138,14 +150,18 @@ enum SpeakerAttribution {
         // FaceTime call heard us at −54 to −62 dBFS, under the floor, and a
         // lower floor would not have helped — the far end, coming back out of
         // the speakers, read louder there than we did (2026.10.01-1323). Only
-        // a mic that recorded nothing leaves such an utterance undecided.
+        // a mic that recorded nothing, or that the mix left out for the whole
+        // utterance, leaves such an utterance undecided.
         var sides: [Side?] = segments.map { segment in
             guard segment.end > segment.start else { return nil }
             let me = ours.level(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let them = systemEnvelope.level(
                 from: segment.start - systemOffset, to: segment.end - systemOffset)
-            guard them > 0 else { return micEnvelope.isSilent ? nil : .me }
+            guard them > 0 else {
+                let left = micMuted.contains { $0.lowerBound <= segment.start && segment.end <= $0.upperBound }
+                return micEnvelope.isSilent || left ? nil : .me
+            }
             return me > them ? .me : .them
         }
         guard sides.contains(where: { $0 != nil }) else { return nil }
@@ -187,7 +203,7 @@ enum SpeakerAttribution {
         // for a backchannel, and where the side had only one, every name on
         // it would take a letter, ours included.
         //
-        // Both tracks count as they were recorded, not the mic as the first
+        // Both tracks count as the mix carried them, not the mic as the first
         // pass reads it. Over the far end's words their echo puts an
         // utterance on both tracks, for the vote to settle. In the moment
         // after them only the echo rings on, and the mic carries an utterance
@@ -208,7 +224,7 @@ enum SpeakerAttribution {
             guard let side, let label = segment.speaker, settled[label] != side else {
                 return segment.speaker
             }
-            let mic = micEnvelope.share(
+            let mic = mixedMic.share(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let system = systemEnvelope.share(
                 from: segment.start - systemOffset, to: segment.end - systemOffset)
@@ -419,6 +435,20 @@ enum SpeakerAttribution {
                 }
             }
             return gated
+        }
+
+        /// This track read as silence over `stretches`, in seconds on its own
+        /// clock, keeping the reference and `isSilent` it was recorded with.
+        func silenced(_ stretches: [Range<TimeInterval>]) -> Envelope {
+            var quiet = self
+            for stretch in stretches {
+                let first = max(0, Int(stretch.lowerBound / SpeakerAttribution.bucket))
+                let last = min(buckets.count, Int((stretch.upperBound / SpeakerAttribution.bucket).rounded(.up)))
+                if first < last {
+                    quiet.buckets.replaceSubrange(first..<last, with: repeatElement(0, count: last - first))
+                }
+            }
+            return quiet
         }
 
         /// How much of a time range held speech, from 0 to 1.

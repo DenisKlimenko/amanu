@@ -20,6 +20,8 @@ struct TranscriptionInputs {
     let meta: SessionMeta
     let engine: TranscriptionEngine
     var diarizer: DiarizationEngine?
+    /// Where the Meet extension's reports are, for when our mic was off.
+    var timeline = MeetSpeakers.directory
 
     func segments() async throws -> [Transcript.Segment] {
         switch engine.input {
@@ -249,12 +251,27 @@ struct TranscriptionInputs {
     /// and then renamed to me/them by matching each utterance back against the
     /// source tracks. The mix already carries the start offsets, so its
     /// timestamps need no shifting.
+    ///
+    /// While our mic was off in Meet the mix leaves it out. What it heard
+    /// then never reached the call: a word to somebody in the room, which has
+    /// no place in the transcript or the summary, or one the call missed
+    /// because we forgot the mute, which is lost with it — the price of the
+    /// first. The far end is still on the system track, so their words stay.
+    /// Only the mix: the track on disk keeps everything.
     func mixed() async throws -> [Transcript.Segment] {
         let dir = audio
         let importedSource = meta.isSingleSource
             ? meta.tracks.first.map { dir.appendingPathComponent($0.file) }
             : nil
-        let sharedArchive = sharedArchive
+        let micMuted = importedSource == nil ? mutedMic() : []
+        if !micMuted.isEmpty {
+            log("the mic was off in Meet for \(micMuted.count) stretch(es), "
+                + "\(Int(micMuted.reduce(0) { $0 + $1.upperBound - $1.lowerBound })) s in all "
+                + "— left out of the mix")
+        }
+        // A settled session's archive is the mix as it stands, unless the
+        // mic has to be left out of some of it.
+        let sharedArchive = sharedArchive && micMuted.isEmpty
         let mixed = importedSource ?? (sharedArchive
             ? dir.appendingPathComponent(meta.tracks[0].file)
             : dir.appendingPathComponent(Self.mixedFile))
@@ -265,7 +282,9 @@ struct TranscriptionInputs {
                 meta.tracks.map {
                     AudioMixer.Track(
                         url: dir.appendingPathComponent($0.file),
-                        offset: TimeInterval($0.offsetMs) / 1000
+                        offset: TimeInterval($0.offsetMs) / 1000,
+                        channel: $0.channel,
+                        silenced: $0.speaker == "me" ? micMuted : []
                     )
                 },
                 to: mixed
@@ -282,7 +301,8 @@ struct TranscriptionInputs {
                     mic: dir.appendingPathComponent(mic.file),
                     micOffset: TimeInterval(mic.offsetMs) / 1000,
                     system: dir.appendingPathComponent(system.file),
-                    systemOffset: TimeInterval(system.offsetMs) / 1000
+                    systemOffset: TimeInterval(system.offsetMs) / 1000,
+                    micMuted: micMuted
                 )
             }
         }
@@ -304,6 +324,19 @@ struct TranscriptionInputs {
             )
         }
         return await refillingCallTrackHoles(transcript)
+    }
+
+    /// When our mic was off in Meet, on the session's clock, through the end
+    /// of its longest track.
+    private func mutedMic() -> [Range<TimeInterval>] {
+        guard meta.track(for: "me") != nil else { return [] }
+        let length = meta.tracks.compactMap { track -> TimeInterval? in
+            guard let file = try? AVAudioFile(forReading: audio.appendingPathComponent(track.file)) else {
+                return nil
+            }
+            return TimeInterval(track.offsetMs) / 1000 + Double(file.length) / file.processingFormat.sampleRate
+        }.max()
+        return length.map { MeetSpeakers.muted(session: session, length: $0, timeline: timeline) } ?? []
     }
 
     /// `transcript` with each stretch the far end spoke in and it has

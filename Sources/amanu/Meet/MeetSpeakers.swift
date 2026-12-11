@@ -42,8 +42,11 @@ enum MeetSpeakers {
         /// made before the extension sent it.
         let title: String?
         let speaking: [Speaker]
+        /// Whether our own mic was off in Meet. Absent when it was on, and
+        /// from reports made before the extension sent it.
+        let muted: Bool?
 
-        private enum CodingKeys: String, CodingKey { case t, meeting, tab, title, speaking }
+        private enum CodingKeys: String, CodingKey { case t, meeting, tab, title, speaking, muted }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -54,6 +57,7 @@ enum MeetSpeakers {
             // A "left the call" message carries no speakers at all, which is
             // exactly what it means.
             speaking = try container.decodeIfPresent([Speaker].self, forKey: .speaking) ?? []
+            muted = try container.decodeIfPresent(Bool.self, forKey: .muted)
         }
     }
 
@@ -71,6 +75,13 @@ enum MeetSpeakers {
     /// Longer than the extension's heartbeat with room to spare.
     static let stale = 8_000
 
+    /// How much of the end of a stretch with the mic off is not believed: the
+    /// report that it came back on comes up to a scan late, and the
+    /// recording's clock and Meet's part as a call goes on — the transcript's
+    /// by 0.3 s over 2026.10.07-1600. A word said as the mic came on is the
+    /// call's, and stays in the mix.
+    static let unmuting = 1_500
+
     // MARK: - the timeline
 
     /// Turns from one connection's events, in the order they were written.
@@ -85,18 +96,35 @@ enum MeetSpeakers {
     /// is. Reports that name no call, or no tab, all belong to one, and follow
     /// one another as they always did.
     static func turns(from events: [Event]) -> [Turn] {
-        var turns: [Turn] = []
-        for (index, event) in events.enumerated() {
+        states(events).flatMap { event, end in
+            event.speaking.filter { $0.`self` != true }.map {
+                Turn(id: $0.id, name: $0.name, startMs: event.t, endMs: end)
+            }
+        }
+    }
+
+    /// When our mic was off in Meet, in epoch milliseconds, from events in the
+    /// order they happened, between two moments. A state ends as it does for
+    /// `turns(from:)`. Only a call somebody else spoke in then counts: a tab
+    /// left alone in a call, muted, says nothing about what is being recorded.
+    static func muted(from events: [Event], between startMs: Int, and endMs: Int) -> [Range<Int>] {
+        let reported = states(events).filter { $0.end > startMs && $0.event.t < endMs }
+        let calls = Set(reported.filter { $0.event.speaking.contains { $0.`self` != true } }
+            .map(\.event.meeting))
+        return reported.filter { $0.event.muted == true && calls.contains($0.event.meeting) }
+            .map { $0.event.t..<$0.end }
+    }
+
+    /// Each event with the moment its state ends, as `turns(from:)` explains.
+    private static func states(_ events: [Event]) -> [(event: Event, end: Int)] {
+        events.indices.compactMap { index in
+            let event = events[index]
             let next = events[(index + 1)...]
                 .first { $0.meeting == event.meeting && $0.tab == event.tab }?.t
                 ?? event.t + stale
             let end = min(next, event.t + stale)
-            guard end > event.t else { continue }
-            for speaker in event.speaking where speaker.`self` != true {
-                turns.append(Turn(id: speaker.id, name: speaker.name, startMs: event.t, endMs: end))
-            }
+            return end > event.t ? (event, end) : nil
         }
-        return turns
     }
 
     /// Every turn recorded between two moments, across however many
@@ -106,6 +134,33 @@ enum MeetSpeakers {
     static func turns(in dir: URL = directory, from startMs: Int, to endMs: Int) -> [Turn] {
         connections(in: dir, from: startMs, to: endMs).flatMap {
             Self.turns(from: $0).filter { $0.endMs > startMs && $0.startMs < endMs }
+        }
+    }
+
+    /// Every stretch our mic was off in Meet between two moments, each less
+    /// its last `unmuting`.
+    ///
+    /// Unlike a turn, a state here is ended by its tab's next report on any
+    /// connection. The worker restarting mid-call opens a new one, and the old
+    /// one's last report would otherwise keep the mic off for up to `stale`
+    /// after it came back on. Reports of the mute all name their tab, so two
+    /// browsers cannot end each other's.
+    static func muted(in dir: URL = directory, from startMs: Int, to endMs: Int) -> [Range<Int>] {
+        let events = connections(in: dir, from: startMs, to: endMs).joined().sorted { $0.t < $1.t }
+        // Read on past the end, so that a mute still on when the recording
+        // ends is cut short where it ended rather than where the recording did.
+        let reported = Self.muted(from: events, between: startMs, and: endMs + stale)
+            .sorted { $0.lowerBound < $1.lowerBound }
+        var stretches: [Range<Int>] = []
+        for range in reported {
+            if let last = stretches.last, range.lowerBound <= last.upperBound {
+                stretches[stretches.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                stretches.append(range)
+            }
+        }
+        return stretches.compactMap {
+            $0.upperBound - unmuting > $0.lowerBound ? $0.lowerBound..<($0.upperBound - unmuting) : nil
         }
     }
 
@@ -346,6 +401,20 @@ enum MeetSpeakers {
         }
         log("Meet named " + result.names.sorted { $0.key < $1.key }
             .map { "\($0.key) → \($0.value)" }.joined(separator: ", "))
+    }
+
+    /// When our mic was off in Meet during a session `length` seconds long,
+    /// in seconds on the session's clock: what the mix for transcription
+    /// leaves the mic out of. Nothing when the session has no origin.
+    static func muted(
+        session dir: URL,
+        length: TimeInterval,
+        timeline: URL = directory
+    ) -> [Range<TimeInterval>] {
+        guard let origin = originMs(of: dir) else { return [] }
+        return muted(in: timeline, from: origin, to: origin + Int(length * 1000)).map {
+            TimeInterval($0.lowerBound - origin) / 1000..<TimeInterval($0.upperBound - origin) / 1000
+        }
     }
 
     /// The wall-clock moment a session's transcript counts from. Sessions

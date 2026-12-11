@@ -592,6 +592,96 @@ struct SpeakerAttributionTests {
         #expect(f.resolve([]) == nil)
     }
 
+    /// While our mic is off in Meet the mix carries only the far end, so
+    /// what the mic heard then, us talking to the room, cannot take their
+    /// words. Read as recorded it does: the room talk is steady and the far
+    /// end draws breath, so the mic reads louder over each of their lines.
+    /// And a line of theirs the engine put under our voice, which only the
+    /// far end's track carried into the mix, keeps the far end's side.
+    @Test("Where the mix left a muted mic out, the far end is theirs, whatever the mic heard")
+    func mutedMicCannotTakeTheFarEnd() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(to: mic, seconds: 10, bursts: [(0, 2), (3, 7.5), (8.5, 9.8)], gain: 0.08)
+        try Self.writeTrack(
+            to: system, seconds: 10, bursts: [(3, 3.8), (4, 4.8), (5, 5.8), (6, 6.8), (7, 7.4)],
+            gain: 0.1)
+        let segments = [
+            Self.seg(0.1, 1.9, "A"), Self.seg(3.0, 4.8, "B"), Self.seg(5.0, 6.8, "B"),
+            Self.seg(7.0, 7.4, "A"), Self.seg(8.6, 9.7, "A"),
+        ]
+        func resolve(muted: [Range<TimeInterval>]) -> [String]? {
+            SpeakerAttribution.resolve(
+                segments: segments, mic: mic, micOffset: 0, system: system, systemOffset: 0,
+                micMuted: muted)
+        }
+
+        #expect(resolve(muted: []) == ["me A", "me B", "me B", "me A", "me A"])
+        #expect(resolve(muted: [2.5..<8]) == ["me", "them", "them", "them", "me"])
+    }
+
+    /// The mix holds nothing of the mic for an utterance wholly inside a
+    /// mute, so where the far end's track is under the speech floor the
+    /// engine still heard it there, not through the mic. Read as ours, two
+    /// quiet lines would outvote the one the far end's track carries loud.
+    @Test("An utterance wholly inside a mute is not ours for want of the far end")
+    func quietFarEndInsideAMuteIsNotOurs() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(to: mic, seconds: 10, bursts: [(0, 2), (3, 9)], gain: 0.08)
+        try Self.writeTrack(
+            to: system, seconds: 10, sources: [([(3, 4)], 0.1), ([(5, 6), (7, 8)], 0.003)])
+
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: [
+                    Self.seg(0.1, 1.9, "A"), Self.seg(3.1, 3.9, "B"),
+                    Self.seg(5.1, 5.9, "B"), Self.seg(7.1, 7.9, "B"),
+                ],
+                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [2.5..<9.5])
+                == ["me", "them", "them", "them"])
+    }
+
+    /// How loud the far end's echo runs is measured over the mic as it was
+    /// recorded. Over the mic the mix carried, a mute through a sixth of the
+    /// far end's talk reads as no echo at all, the quietest tenth being
+    /// nothing, and the gate lets every echo outside it through for us.
+    @Test("A mute leaves the far end on the speakers the far end outside it")
+    func muteKeepsTheEchoGate() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let farEnd = (0..<6).map { (2 + 4 * Double($0), 3.5 + 4 * Double($0)) }
+        let us = [(4.0, 5.5), (12.0, 13.5)]
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        let echo = farEnd.map { ($0.0 + 0.15, $0.1 + 0.45) }
+        try Self.writeTrack(
+            to: mic, seconds: 25, sources: [(echo, 0.07), (us + [(14.2, 15.0)], 0.03)])
+        try Self.writeTrack(to: system, seconds: 25, bursts: farEnd, gain: 0.1)
+
+        let segments = (farEnd.map { ($0, "A") } + us.map { ($0, "B") })
+            .sorted { $0.0.0 < $1.0.0 }
+            .map { Self.seg($0.0.0 - 0.05, $0.0.1 + 0.25, $0.1) }
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: segments, mic: mic, micOffset: 0, system: system, systemOffset: 0,
+                micMuted: [13.8..<16])
+                == segments.map { $0.speaker == "A" ? "them" : "me" })
+    }
+
     @Test("The mix lays each track in at its own start offset")
     func mixHonoursOffsets() async throws {
         let f = try Fixture()

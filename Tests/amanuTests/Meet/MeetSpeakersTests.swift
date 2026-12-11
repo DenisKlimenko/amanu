@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 
@@ -231,6 +232,172 @@ struct MeetSpeakersTests {
         let second = try transcribe([Self.seg("them", 0, 1), Self.seg("them", 1.5, 4.5), Self.seg("them", 5, 8.5)])
         let names = try #require(SpeakerNames.read(from: session))
         #expect(second.map { names.name(for: $0.speaker) } == ["Sam", "Daniel", "Sam"])
+    }
+
+    @Test("Our mic is off from a muted report until the next of its tab, in a call somebody else spoke in")
+    func mutedFromEvents() {
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":3000,"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":4000,"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":5000,"meeting":"zzz","tab":"2","speaking":[{"id":"m","name":"Me","self":true}],"muted":true}
+        """), between: 0, and: 20_000) == [1000..<3000, 4000..<(4000 + MeetSpeakers.stale)])
+        // Somebody spoke in this call, but before the recording began.
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"yyy","tab":"3","speaking":[{"id":"b","name":"Bob"}]}
+        {"t":3000,"meeting":"yyy","tab":"3","speaking":[],"muted":true}
+        """), between: 3000, and: 20_000) == [])
+    }
+
+    @Test("A tab's next report ends its mute, even on the connection its worker opened after a restart")
+    func muteEndsAcrossConnections() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let o = Self.origin
+        try """
+        {"t":\(o - 10000),"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":\(o - 6000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o - 2000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        """.write(to: dir.appendingPathComponent("\(o - 10000).jsonl"), atomically: true, encoding: .utf8)
+        try """
+        {"t":\(o),"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":\(o + 4000),"meeting":"aaa","tab":"1","speaking":[]}
+        """.write(to: dir.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
+
+        #expect(MeetSpeakers.muted(in: dir, from: o - 20000, to: o + 20000)
+            == [(o - 10000)..<(o - MeetSpeakers.unmuting)])
+    }
+
+    @Test("A mute still on when the recording ends is cut short where it ended, not where the recording does")
+    func muteOutlastingTheTranscript() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let o = Self.origin
+        try """
+        {"t":\(o),"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":\(o + 3000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 6000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 9000),"meeting":"aaa","tab":"1","speaking":[]}
+        """.write(to: dir.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
+
+        #expect(MeetSpeakers.muted(in: dir, from: o - 1000, to: o + 6000)
+            == [o..<(o + 9000 - MeetSpeakers.unmuting)])
+    }
+
+    @Test("A session's mute is in seconds on its own clock, from a call somebody else spoke in")
+    func mutedOnTheSessionClock() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        let session = root.appendingPathComponent("session", isDirectory: true)
+        let timeline = root.appendingPathComponent("meet", isDirectory: true)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: timeline, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Muted from 1 to 7 s in the call, reported every 1.5 s, with Daniel
+        // speaking for the first 1.5; and a tab alone in another call, muted.
+        let o = Self.origin
+        try """
+        {"t":\(o + 1000),"meeting":"aaa","tab":"1","speaking":[{"id":"d","name":"Daniel"}],"muted":true}
+        {"t":\(o + 2500),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 4000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 5500),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 7000),"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":\(o + 8000),"meeting":"zzz","tab":"2","speaking":[],"muted":true}
+        {"t":\(o + 10000),"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":\(o + 11000),"meeting":"zzz","tab":"2","speaking":[],"muted":true}
+        """.write(to: timeline.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
+
+        // No origin, no clock to put the mute on.
+        #expect(MeetSpeakers.muted(session: session, length: 12, timeline: timeline).isEmpty)
+        try JSONSerialization.data(withJSONObject: ["origin_ms": o])
+            .write(to: session.appendingPathComponent("meta.json"))
+        #expect(MeetSpeakers.muted(session: session, length: 12, timeline: timeline) == [1.0..<5.5])
+    }
+
+    /// The loudest sample of a mono or stereo file between two moments.
+    private static func peak(of url: URL, from start: Double, to end: Double) throws -> Float {
+        let file = try AVAudioFile(forReading: url)
+        let buffer = AVAudioPCMBuffer(
+            pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buffer)
+        let rate = file.processingFormat.sampleRate
+        let frames = Int(start * rate)..<min(Int(buffer.frameLength), Int(end * rate))
+        return (0..<Int(file.processingFormat.channelCount)).flatMap { channel in
+            frames.map { abs(buffer.floatChannelData![channel][$0]) }
+        }.max() ?? 0
+    }
+
+    /// What we said with the mic off in Meet is left out of the mix the
+    /// engine hears, from the tracks as recorded and from a settled session's
+    /// archive alike, and the files on disk keep it.
+    @Test("The mix for transcription leaves the mic out while it was off in Meet, and only the mix")
+    func mixLeavesTheMutedMicOut() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        let timeline = root.appendingPathComponent("meet", isDirectory: true)
+        try FileManager.default.createDirectory(at: timeline, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Muted from 2 to 6 s, with Daniel speaking: left out from 2 to 4.5.
+        let o = Self.origin
+        try """
+        {"t":\(o + 2000),"meeting":"aaa","tab":"1","speaking":[{"id":"d","name":"Daniel"}],"muted":true}
+        {"t":\(o + 6000),"meeting":"aaa","tab":"1","speaking":[]}
+        """.write(to: timeline.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
+
+        func session(_ name: String, files: [String: String], channels: [String: Int]?) throws -> URL {
+            let dir = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var meta: [String: Any] = ["files": files, "origin_ms": o]
+            if let channels { meta["audio_channels"] = channels }
+            try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+            return dir
+        }
+        func heard(in dir: URL) async throws -> URL {
+            let engine = FakeEngine("gemini", input: .mixed)
+            let inputs = TranscriptionInputs(
+                session: dir, audio: dir, meta: try SessionMeta.read(from: dir), engine: engine,
+                timeline: timeline)
+            _ = try await inputs.mixed()
+            return try #require(engine.counts.heard.first)
+        }
+        let tone = { (channel: Int, frame: Int) -> Float in
+            channel == 0 ? 0.5 * Float(sin(2 * .pi * 440 * Double(frame) / 48_000)) : 0
+        }
+
+        let tracks = try session("tracks", files: ["mic": "mic.caf", "system": "system.caf"], channels: nil)
+        try TestAudio.write(to: tracks.appendingPathComponent("mic.caf"), seconds: 8, sample: tone)
+        try TestAudio.write(to: tracks.appendingPathComponent("system.caf"), seconds: 8) { _, _ in 0 }
+        let recorded = try Data(contentsOf: tracks.appendingPathComponent("mic.caf"))
+        let mix = try await heard(in: tracks)
+        #expect(mix.lastPathComponent == TranscriptionInputs.mixedFile)
+        #expect(try Self.peak(of: mix, from: 0.5, to: 1.8) > 0.3)
+        #expect(try Self.peak(of: mix, from: 2.2, to: 4.3) < 0.01)
+        #expect(try Self.peak(of: mix, from: 4.7, to: 7.5) > 0.3)
+        #expect(try Data(contentsOf: tracks.appendingPathComponent("mic.caf")) == recorded)
+
+        let aac: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 2,
+        ]
+        let settled = try session(
+            "settled", files: ["mic": "audio.m4a", "system": "audio.m4a"], channels: ["mic": 0, "system": 1])
+        try TestAudio.write(
+            to: settled.appendingPathComponent("audio.m4a"), seconds: 8, channels: 2, settings: aac,
+            sample: tone)
+        let fromArchive = try await heard(in: settled)
+        #expect(fromArchive.lastPathComponent == TranscriptionInputs.mixedFile)
+        #expect(try Self.peak(of: fromArchive, from: 0.5, to: 1.8) > 0.3)
+        #expect(try Self.peak(of: fromArchive, from: 2.2, to: 4.3) < 0.01)
+        #expect(try Self.peak(of: fromArchive, from: 4.7, to: 7.5) > 0.3)
+
+        // With nothing to leave out, the archive is the mix, as it always was.
+        try FileManager.default.removeItem(at: fromArchive)
+        try FileManager.default.removeItem(at: timeline.appendingPathComponent("\(o).jsonl"))
+        #expect(try await heard(in: settled).lastPathComponent == "audio.m4a")
     }
 
     @Test("A call is in progress while the extension keeps reporting it, in any tab")

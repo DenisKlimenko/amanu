@@ -39,13 +39,54 @@ struct AudioMixerTests {
         try file.write(from: buffer)
     }
 
-    private func peak(of url: URL) throws -> Float {
+    private func peak(of url: URL, from start: Double = 0, to end: Double = .infinity) throws -> Float {
         let file = try AVAudioFile(forReading: url)
         let buffer = AVAudioPCMBuffer(
             pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
         try file.read(into: buffer)
         let samples = buffer.floatChannelData![0]
-        return (0..<Int(buffer.frameLength)).reduce(Float(0)) { max($0, abs(samples[$1])) }
+        let rate = file.processingFormat.sampleRate
+        let first = min(Int(buffer.frameLength), Int(start * rate))
+        let last = min(Int(buffer.frameLength), end.isFinite ? Int(end * rate) : Int.max)
+        return (first..<max(first, last)).reduce(Float(0)) { max($0, abs(samples[$1])) }
+    }
+
+    /// While our mic is off in Meet the mix leaves it out, on the mix's own
+    /// clock, and only there; the track itself is not touched.
+    @Test("A track is left out of the mix where it is silenced, on the shared clock, and only there")
+    func silencedStretchIsLeftOut() async throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mic = dir.appendingPathComponent("mic.caf")
+        try writeTrack(mic, seconds: 3, channels: 1, loud: [0])
+        let recorded = try Data(contentsOf: mic)
+        let mixed = dir.appendingPathComponent("mixed.m4a")
+
+        try await AudioMixer.mix(
+            [AudioMixer.Track(url: mic, offset: 0.5, silenced: [1.5..<2.5])], to: mixed)
+
+        #expect(try peak(of: mixed, from: 0.6, to: 1.4) > 0.3)
+        #expect(try peak(of: mixed, from: 1.6, to: 2.4) < 0.01)
+        #expect(try peak(of: mixed, from: 2.6, to: 3.4) > 0.3)
+        #expect(try Data(contentsOf: mic) == recorded)
+    }
+
+    /// A settled session's tracks are the two channels of one archive, the
+    /// mic on the left; mixing them for a mute takes each on its own.
+    @Test("One channel of a stereo file is mixed on its own")
+    func oneChannelIsMixedAlone() async throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("audio.caf")
+        try writeTrack(archive, seconds: 1, channels: 2, loud: [0])
+        let left = dir.appendingPathComponent("left.m4a")
+        let right = dir.appendingPathComponent("right.m4a")
+
+        try await AudioMixer.mix([AudioMixer.Track(url: archive, offset: 0, channel: 0)], to: left)
+        try await AudioMixer.mix([AudioMixer.Track(url: archive, offset: 0, channel: 1)], to: right)
+
+        #expect(try peak(of: left) > 0.3)
+        #expect(try peak(of: right) < 0.01)
     }
 
     @Test("A stereo track heard only on the right is in the mix")
