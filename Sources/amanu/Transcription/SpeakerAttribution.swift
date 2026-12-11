@@ -150,18 +150,21 @@ enum SpeakerAttribution {
         // FaceTime call heard us at −54 to −62 dBFS, under the floor, and a
         // lower floor would not have helped — the far end, coming back out of
         // the speakers, read louder there than we did (2026.10.01-1323). Only
-        // a mic that recorded nothing, or that the mix left out for the whole
-        // utterance, leaves such an utterance undecided.
-        var sides: [Side?] = segments.map { segment in
+        // a mic that recorded nothing leaves such an utterance undecided.
+        //
+        // An utterance wholly inside a mute is the far end's, however the
+        // tracks read: the mix carried nothing else there.
+        let inside = segments.map { segment in
+            micMuted.contains { $0.lowerBound <= segment.start && segment.end <= $0.upperBound }
+        }
+        var sides: [Side?] = zip(segments, inside).map { segment, inside in
             guard segment.end > segment.start else { return nil }
+            if inside { return .them }
             let me = ours.level(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let them = systemEnvelope.level(
                 from: segment.start - systemOffset, to: segment.end - systemOffset)
-            guard them > 0 else {
-                let left = micMuted.contains { $0.lowerBound <= segment.start && segment.end <= $0.upperBound }
-                return micEnvelope.isSilent || left ? nil : .me
-            }
+            guard them > 0 else { return micEnvelope.isSilent ? nil : .me }
             return me > them ? .me : .them
         }
         guard sides.contains(where: { $0 != nil }) else { return nil }
@@ -220,10 +223,14 @@ enum SpeakerAttribution {
         // over the far end's speech, and one would over a far end's line
         // humming above the floor; a word of theirs timed onto its own echo
         // would come to us. The verdict used to mend that.
-        let voices = zip(segments, sides).map { segment, side -> String? in
+        let voices = zip(segments, sides).enumerated().map { index, pair -> String? in
+            let (segment, side) = pair
             guard let side, let label = segment.speaker, settled[label] != side else {
                 return segment.speaker
             }
+            // Nor did one wholly inside a mute: the far end is all the mix
+            // carried there.
+            if inside[index] { return nil }
             let mic = mixedMic.share(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let system = systemEnvelope.share(

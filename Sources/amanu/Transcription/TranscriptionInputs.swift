@@ -266,8 +266,7 @@ struct TranscriptionInputs {
         let micMuted = importedSource == nil ? mutedMic() : []
         if !micMuted.isEmpty {
             log("the mic was off in Meet for \(micMuted.count) stretch(es), "
-                + "\(Int(micMuted.reduce(0) { $0 + $1.upperBound - $1.lowerBound })) s in all "
-                + "— left out of the mix")
+                + "\(Int(micMuted.reduce(0) { $0 + $1.upperBound - $1.lowerBound })) s in all")
         }
         // A settled session's archive is the mix as it stands, unless the
         // mic has to be left out of some of it.
@@ -277,7 +276,8 @@ struct TranscriptionInputs {
             : dir.appendingPathComponent(Self.mixedFile))
         if importedSource == nil, !sharedArchive,
            !FileManager.default.fileExists(atPath: mixed.path) {
-            log("mixing tracks → \(Self.mixedFile)")
+            log("mixing tracks → \(Self.mixedFile)"
+                + (micMuted.isEmpty ? "" : ", the mic left out while it was off"))
             try await AudioMixer.mix(
                 meta.tracks.map {
                     AudioMixer.Track(

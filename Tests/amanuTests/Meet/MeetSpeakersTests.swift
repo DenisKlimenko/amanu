@@ -333,8 +333,9 @@ struct MeetSpeakersTests {
     }
 
     /// What we said with the mic off in Meet is left out of the mix the
-    /// engine hears, from the tracks as recorded and from a settled session's
-    /// archive alike, and the files on disk keep it.
+    /// engine hears, and what the far end said then is not, from the tracks
+    /// as recorded and from a settled session's archive alike; the files on
+    /// disk keep everything.
     @Test("The mix for transcription leaves the mic out while it was off in Meet, and only the mix")
     func mixLeavesTheMutedMicOut() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -365,19 +366,24 @@ struct MeetSpeakersTests {
             _ = try await inputs.mixed()
             return try #require(engine.counts.heard.first)
         }
-        let tone = { (channel: Int, frame: Int) -> Float in
-            channel == 0 ? 0.5 * Float(sin(2 * .pi * 440 * Double(frame) / 48_000)) : 0
+        // Our mic throughout, the far end from 3 to 3.6 s, inside the mute.
+        let mic = { (frame: Int) -> Float in 0.5 * Float(sin(2 * .pi * 440 * Double(frame) / 48_000)) }
+        let far = { (frame: Int) -> Float in (144_000..<172_800).contains(frame) ? mic(frame) : 0 }
+        func expectMicLeftOut(of mix: URL) throws {
+            #expect(try Self.peak(of: mix, from: 0.5, to: 1.8) > 0.3)
+            #expect(try Self.peak(of: mix, from: 2.2, to: 2.9) < 0.01)
+            #expect(try Self.peak(of: mix, from: 3.1, to: 3.5) > 0.3)
+            #expect(try Self.peak(of: mix, from: 3.7, to: 4.3) < 0.01)
+            #expect(try Self.peak(of: mix, from: 4.7, to: 7.5) > 0.3)
         }
 
         let tracks = try session("tracks", files: ["mic": "mic.caf", "system": "system.caf"], channels: nil)
-        try TestAudio.write(to: tracks.appendingPathComponent("mic.caf"), seconds: 8, sample: tone)
-        try TestAudio.write(to: tracks.appendingPathComponent("system.caf"), seconds: 8) { _, _ in 0 }
+        try TestAudio.write(to: tracks.appendingPathComponent("mic.caf"), seconds: 8) { _, f in mic(f) }
+        try TestAudio.write(to: tracks.appendingPathComponent("system.caf"), seconds: 8) { _, f in far(f) }
         let recorded = try Data(contentsOf: tracks.appendingPathComponent("mic.caf"))
         let mix = try await heard(in: tracks)
         #expect(mix.lastPathComponent == TranscriptionInputs.mixedFile)
-        #expect(try Self.peak(of: mix, from: 0.5, to: 1.8) > 0.3)
-        #expect(try Self.peak(of: mix, from: 2.2, to: 4.3) < 0.01)
-        #expect(try Self.peak(of: mix, from: 4.7, to: 7.5) > 0.3)
+        try expectMicLeftOut(of: mix)
         #expect(try Data(contentsOf: tracks.appendingPathComponent("mic.caf")) == recorded)
 
         let aac: [String: Any] = [
@@ -386,13 +392,11 @@ struct MeetSpeakersTests {
         let settled = try session(
             "settled", files: ["mic": "audio.m4a", "system": "audio.m4a"], channels: ["mic": 0, "system": 1])
         try TestAudio.write(
-            to: settled.appendingPathComponent("audio.m4a"), seconds: 8, channels: 2, settings: aac,
-            sample: tone)
+            to: settled.appendingPathComponent("audio.m4a"), seconds: 8, channels: 2, settings: aac
+        ) { channel, f in channel == 0 ? mic(f) : far(f) }
         let fromArchive = try await heard(in: settled)
         #expect(fromArchive.lastPathComponent == TranscriptionInputs.mixedFile)
-        #expect(try Self.peak(of: fromArchive, from: 0.5, to: 1.8) > 0.3)
-        #expect(try Self.peak(of: fromArchive, from: 2.2, to: 4.3) < 0.01)
-        #expect(try Self.peak(of: fromArchive, from: 4.7, to: 7.5) > 0.3)
+        try expectMicLeftOut(of: fromArchive)
 
         // With nothing to leave out, the archive is the mix, as it always was.
         try FileManager.default.removeItem(at: fromArchive)
