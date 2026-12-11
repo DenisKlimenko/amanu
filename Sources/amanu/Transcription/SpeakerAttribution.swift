@@ -65,7 +65,9 @@ enum SpeakerAttribution {
     /// running tap does not. So a bucket also has to stand `noiseMargin` above
     /// the quietest tenth of the `noiseWindow` around it — the room with
     /// nobody talking — and in a quiet room that changes nothing, because the
-    /// absolute floor is the higher of the two.
+    /// absolute floor is the higher of the two. The far end's track has a room
+    /// of its own, its line, and `resolve` weighs it only where the mic heard
+    /// us.
     private static let noiseWindow: TimeInterval = 30
     private static let noiseMargin: Float = 3  // about 10 dB
 
@@ -151,12 +153,24 @@ enum SpeakerAttribution {
         // lower floor would not have helped — the far end, coming back out of
         // the speakers, read louder there than we did (2026.10.01-1323). Only
         // a mic that recorded nothing leaves such an utterance undecided.
+        //
+        // The far end's track is read over its own room only where the mic
+        // heard us over ours. A far end's line can hum as steadily as a
+        // vacuum, and read at the absolute floor the hum outweighs us: in a
+        // synthetic call of 11 December 2026, where we spoke three quarters
+        // of the time and the far end listened over a line at −40 dBFS, every
+        // word of ours went to the far end. Read over its room everywhere, a
+        // far end speaking 5 dB over a line like it was lost in it instead,
+        // and every word of it came to us. Where the mic heard nothing of us,
+        // the far end's track is all there is to go on, and counts as
+        // recorded.
         var sides: [Side?] = segments.map { segment in
             guard segment.end > segment.start else { return nil }
             let me = ours.level(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let them = systemEnvelope.level(
-                from: segment.start - systemOffset, to: segment.end - systemOffset)
+                from: segment.start - systemOffset, to: segment.end - systemOffset,
+                overRoom: me > 0)
             guard them > 0 else { return micEnvelope.isSilent ? nil : .me }
             return me > them ? .me : .them
         }
@@ -175,7 +189,9 @@ enum SpeakerAttribution {
         // With the rule above alone, a call of 30 September 2026
         // (2026.09.30-1526) kept our voice by four utterances to three. The
         // voice is still counted in, so one heard only that way stays on the
-        // far side.
+        // far side. Its speech is anything over the absolute floor: over its
+        // line's room, a far end speaking quietly on a humming line would not
+        // vote at all.
         var majority: [String: (me: Int, them: Int)] = [:]
         for (segment, side) in zip(segments, sides) {
             guard let side, let label = segment.speaker else { continue }
@@ -183,7 +199,8 @@ enum SpeakerAttribution {
             if side == .me {
                 tally.me += 1
             } else if systemEnvelope.share(
-                from: segment.start - systemOffset, to: segment.end - systemOffset) >= 0.5 {
+                from: segment.start - systemOffset, to: segment.end - systemOffset,
+                overRoom: false) >= 0.5 {
                 tally.them += 1
             }
             majority[label] = tally
@@ -223,7 +240,8 @@ enum SpeakerAttribution {
             let mic = micEnvelope.share(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let system = systemEnvelope.share(
-                from: segment.start - systemOffset, to: segment.end - systemOffset)
+                from: segment.start - systemOffset, to: segment.end - systemOffset,
+                overRoom: false)
             let (own, other) = side == .me ? (mic, system) : (system, mic)
             return own >= 0.5 && other <= 0.1 ? nil : label
         }
@@ -385,13 +403,18 @@ enum SpeakerAttribution {
         /// Mean normalized loudness over a time range, in seconds. Ranges that
         /// fall outside the track (it started later, or ended earlier) read as
         /// silence, which is exactly right — nothing of this speaker is there.
-        func level(from start: TimeInterval, to end: TimeInterval) -> Double {
+        ///
+        /// `overRoom: false` reads it against the absolute floor alone, as
+        /// every track was read before a room was weighed.
+        func level(
+            from start: TimeInterval, to end: TimeInterval, overRoom: Bool = true
+        ) -> Double {
             guard let span = span(from: start, to: end) else { return 0 }
             var sum: Double = 0
             // Buckets under the floor contribute nothing: a track with only
             // room noise under this utterance must lose to one with speech,
             // however the two normalize.
-            for i in span where buckets[i] >= floors[i] {
+            for i in span where buckets[i] >= threshold(i, overRoom: overRoom) {
                 sum += Double(buckets[i])
             }
             return sum / Double(span.count) / Double(reference)
@@ -453,11 +476,18 @@ enum SpeakerAttribution {
             return gated
         }
 
-        /// How much of a time range held speech, from 0 to 1.
-        func share(from start: TimeInterval, to end: TimeInterval) -> Double {
+        /// How much of a time range held speech, from 0 to 1. `overRoom` as
+        /// for `level`.
+        func share(
+            from start: TimeInterval, to end: TimeInterval, overRoom: Bool = true
+        ) -> Double {
             guard let span = span(from: start, to: end) else { return 0 }
-            let speech = span.filter { buckets[$0] >= floors[$0] }
+            let speech = span.filter { buckets[$0] >= threshold($0, overRoom: overRoom) }
             return Double(speech.count) / Double(span.count)
+        }
+
+        private func threshold(_ i: Int, overRoom: Bool) -> Float {
+            overRoom ? floors[i] : SpeakerAttribution.speechFloor
         }
 
         private func span(from start: TimeInterval, to end: TimeInterval) -> ClosedRange<Int>? {
