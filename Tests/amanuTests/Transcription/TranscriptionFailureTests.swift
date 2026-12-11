@@ -175,6 +175,32 @@ struct TranscriptionFailureTests {
         #expect(Self.attempts(dir) == nil)
     }
 
+    /// Three of these used to retire the recording, which the half-hourly
+    /// retry managed in an hour of Google being overloaded, and retiring it
+    /// deleted the pieces already paid for.
+    @Test("An overloaded or rationed service keeps the recording's attempts and its paid pieces",
+          arguments: [429, 503])
+    func busyServiceIsNotCounted(status: Int) async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("2026-09-28-a")
+        let cache = ProviderCache.url(in: dir, provider: .gemini, parts: ["piece"], suffix: "1")
+        try Data("{}".utf8).write(to: cache)
+        let engine = FakeEngine("gemini", answer: { _, _ in
+            throw CloudHTTP.Failure.unavailable(
+                service: "gemini", what: "transcription", status: status, body: "")
+        })
+
+        for _ in 1...3 {
+            await #expect(throws: CloudHTTP.Failure.self) {
+                try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            }
+        }
+        #expect(Self.attempts(dir) == nil)
+        #expect(!TranscriptionFailurePolicy.hasGivenUp(on: dir))
+        #expect(FileManager.default.fileExists(atPath: cache.path))
+    }
+
     /// What the menu bar warns about: the recordings a failure has left with
     /// no transcript, waiting for a retry or given up on. One that has not had
     /// its turn yet is the queue's business, and one shorter than a minute is

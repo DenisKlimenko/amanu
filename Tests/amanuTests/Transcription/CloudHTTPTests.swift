@@ -94,7 +94,7 @@ struct CloudHTTPTests {
     @Test("A server error is retried with a growing pause, and fails as passing trouble")
     func serverErrorsBackOffThenGiveUp() async throws {
         let fixture = try Fixture()
-        let stub = StubHTTP { _, _ in .json(503, "busy") }
+        let stub = StubHTTP { _, _ in .json(500, "internal") }
         let engine = try fixture.engine(stub)
 
         let error = await #expect(throws: CloudHTTP.Failure.self) {

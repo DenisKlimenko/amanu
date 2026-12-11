@@ -83,7 +83,8 @@ enum CloudService: String, CaseIterable, Sendable {
 /// - 401 and 403 are the key or the account. Nothing about the recording is
 ///   wrong, so the session's attempts are not spent on it.
 /// - 408, 425, 429 and 5xx are the service, and are asked again after a
-///   growing pause, or after the pause the service itself asked for.
+///   growing pause, or after the pause the service itself asked for. A 429
+///   or 503 that outlasts the pauses costs the session no attempt either.
 /// - every other 4xx is the service refusing this request as it stands, and
 ///   asking again the same way cannot change the answer.
 ///
@@ -131,10 +132,19 @@ struct CloudHTTP: Sendable {
             return false
         }
 
-        /// A key problem is the machine's, not the recording's.
+        /// A key problem is the machine's, not the recording's. So is a
+        /// service still overloaded (503) or out of the account's quota (429)
+        /// after every retry: nothing about the recording changes either
+        /// answer, and counting them retired a recording within the hour the
+        /// half-hourly retry took to be refused three times, deleting the
+        /// pieces of it already paid for. Any other 5xx still counts, so that
+        /// a recording the service itself falls over on is given up in the end.
         var isEnvironmental: Bool {
-            if case .unauthorized = self { return true }
-            return false
+            switch self {
+            case .unauthorized: return true
+            case .unavailable(_, _, let status, _): return status == 429 || status == 503
+            case .rejected, .malformed: return false
+            }
         }
 
         var description: String {
