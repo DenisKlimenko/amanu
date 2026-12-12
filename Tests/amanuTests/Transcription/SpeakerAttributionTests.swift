@@ -640,18 +640,46 @@ struct SpeakerAttributionTests {
 
         let mic = dir.appendingPathComponent("mic.caf")
         let system = dir.appendingPathComponent("system.caf")
-        try Self.writeTrack(to: mic, seconds: 14, bursts: [(0, 2), (3, 9), (11, 13)], gain: 0.08)
+        try Self.writeTrack(to: mic, seconds: 14, bursts: [(0, 1.5), (3, 9), (11, 13)], gain: 0.08)
         try Self.writeTrack(
             to: system, seconds: 14, sources: [([(4.0, 4.8), (6, 8)], 0.1), ([(8.6, 9.4)], 0.003)])
+
+        // The first line starts 1.9 s into the mute, past `muting`.
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: [
+                    Self.seg(0.1, 1.4, "A"), Self.seg(3.5, 6.0, "A"), Self.seg(6.1, 7.9, "B"),
+                    Self.seg(8.7, 9.3, "A"), Self.seg(11.1, 12.9, "A"),
+                ],
+                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [1.6..<10])
+                == ["me", "them", "them", "them", "me"])
+    }
+
+    /// Our "ok" just before the click, which the engine times 1.2 s late,
+    /// into the mute, and which the mix carried before it, is ours: it starts
+    /// in the mute's first `muting`, so it is read as the tracks have it, and
+    /// over a silent far end it is ours.
+    @Test("Our last word before a mute, timed late into its first moments, stays ours")
+    func lateLastWordBeforeAMuteIsOurs() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(
+            to: mic, seconds: 16, bursts: [(0.5, 2.5), (4.0, 4.6), (6.0, 9.0), (11, 13)], gain: 0.08)
+        try Self.writeTrack(to: system, seconds: 16, bursts: [(2.8, 3.8), (13.5, 15)], gain: 0.1)
 
         #expect(
             SpeakerAttribution.resolve(
                 segments: [
-                    Self.seg(0.1, 1.9, "A"), Self.seg(3.6, 6.0, "A"), Self.seg(6.1, 7.9, "B"),
-                    Self.seg(8.7, 9.3, "A"), Self.seg(11.1, 12.9, "A"),
+                    Self.seg(0.6, 2.4, "A"), Self.seg(2.9, 3.7, "B"), Self.seg(6.05, 6.6, "A"),
+                    Self.seg(11.1, 12.9, "A"), Self.seg(13.6, 14.9, "B"),
                 ],
-                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [2.5..<10])
-                == ["me", "them", "them", "them", "me"])
+                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [4.85..<10.5])
+                == ["me", "them", "me", "me", "them"])
     }
 
     /// How loud the far end's echo runs is measured over the mic as it was

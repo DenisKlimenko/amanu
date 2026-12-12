@@ -82,6 +82,16 @@ enum SpeakerAttribution {
     /// echo runs: five seconds' worth. Fewer leave the mic as it was recorded.
     private static let echoSample = 50
 
+    /// How far into a mute an utterance has to start to be the far end's
+    /// for lying wholly inside it. The last word before the mic went off can
+    /// be timed late into the mute — the report of the mute lands up to a
+    /// scan after the click, and the engine's times run a few tenths to a
+    /// second out — and would go to the far end. The price is the far end
+    /// under our voice in a mute's first moments, read as recorded instead.
+    /// Chosen in December 2026 to match `MeetSpeakers.unmuting`, unmeasured
+    /// on real calls, and due to be weighed against them.
+    static let muting: TimeInterval = 1.5
+
     private enum Side {
         case me, them
         var name: String { self == .me ? "me" : "them" }
@@ -153,9 +163,10 @@ enum SpeakerAttribution {
         // a mic that recorded nothing leaves such an utterance undecided.
         //
         // An utterance wholly inside a mute is the far end's, however the
-        // tracks read: the mix carried nothing else there.
+        // tracks read: the mix carried nothing else there. Unless it starts in
+        // the mute's first `muting`, where it may be our last word timed late.
         let inside = segments.map { segment in
-            micMuted.contains { $0.lowerBound <= segment.start && segment.end <= $0.upperBound }
+            micMuted.contains { $0.lowerBound + muting <= segment.start && segment.end <= $0.upperBound }
         }
         var sides: [Side?] = zip(segments, inside).map { segment, inside in
             guard segment.end > segment.start else { return nil }

@@ -249,6 +249,19 @@ struct MeetSpeakersTests {
         """), between: 3000, and: 20_000) == [])
     }
 
+    /// A second tab of the same call, as Meet's companion mode or a tab
+    /// joined to present opens, sits muted while we talk in the first.
+    @Test("A mute counts only while no tab of the call has the mic on")
+    func muteNeedsEveryTabMuted() {
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":2000,"meeting":"aaa","tab":"2","speaking":[],"muted":true}
+        {"t":4000,"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":6000,"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        """), between: 0, and: 20_000)
+            == [1000..<4000, 2000..<4000, 6000..<(2000 + MeetSpeakers.stale), 6000..<(6000 + MeetSpeakers.stale)])
+    }
+
     @Test("A tab's next report ends its mute, even on the connection its worker opened after a restart")
     func muteEndsAcrossConnections() throws {
         let dir = FileManager.default.temporaryDirectory

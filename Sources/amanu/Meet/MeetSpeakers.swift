@@ -107,12 +107,25 @@ enum MeetSpeakers {
     /// order they happened, between two moments. A state ends as it does for
     /// `turns(from:)`. Only a call somebody else spoke in then counts: a tab
     /// left alone in a call, muted, says nothing about what is being recorded.
+    /// And only while no tab of that call has the mic on: a second tab of
+    /// the same call, as Meet's companion mode or a tab joined to present
+    /// opens, sits muted while we talk in the first.
     static func muted(from events: [Event], between startMs: Int, and endMs: Int) -> [Range<Int>] {
         let reported = states(events).filter { $0.end > startMs && $0.event.t < endMs }
         let calls = Set(reported.filter { $0.event.speaking.contains { $0.`self` != true } }
             .map(\.event.meeting))
+        let on = reported.filter { $0.event.muted != true }
         return reported.filter { $0.event.muted == true && calls.contains($0.event.meeting) }
-            .map { $0.event.t..<$0.end }
+            .flatMap { off in
+                on.filter { $0.event.meeting == off.event.meeting && $0.event.t < off.end && $0.end > off.event.t }
+                    .reduce([off.event.t..<off.end]) { left, on in
+                        left.flatMap { range in
+                            [range.lowerBound..<min(range.upperBound, max(range.lowerBound, on.event.t)),
+                             max(range.lowerBound, min(range.upperBound, on.end))..<range.upperBound]
+                                .filter { !$0.isEmpty }
+                        }
+                    }
+            }
     }
 
     /// Each event with the moment its state ends, as `turns(from:)` explains.
