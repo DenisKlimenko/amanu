@@ -260,6 +260,46 @@ struct MeetSpeakersTests {
         {"t":6000,"meeting":"aaa","tab":"1","speaking":[],"muted":true}
         """), between: 0, and: 20_000)
             == [1000..<4000, 2000..<4000, 6000..<(2000 + MeetSpeakers.stale), 6000..<(6000 + MeetSpeakers.stale)])
+        // The second tab has the mic on twice inside the first's mute.
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":1500,"meeting":"aaa","tab":"2","speaking":[],"muted":true}
+        {"t":2000,"meeting":"aaa","tab":"2","speaking":[]}
+        {"t":3000,"meeting":"aaa","tab":"2","speaking":[],"muted":true}
+        {"t":5000,"meeting":"aaa","tab":"2","speaking":[]}
+        {"t":6000,"meeting":"aaa","tab":"2","speaking":[],"muted":true}
+        {"t":9000,"meeting":"aaa","tab":"1","speaking":[]}
+        """), between: 0, and: 20_000)
+            == [1000..<2000, 3000..<5000, 6000..<9000, 1500..<2000, 3000..<5000, 6000..<9000])
+    }
+
+    /// The page Meet shows before joining reports its call every few seconds,
+    /// with no mic state — left open beside the call, or opened again from
+    /// the calendar while in it.
+    @Test("The page before joining the same call does not cancel its mute")
+    func lobbyBesideTheCallKeepsTheMute() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-meet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try """
+        {"t":1000,"meeting":"aaa-bbbb-ccc","tab":"call","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":2000,"meeting":"aaa-bbbb-ccc","tab":"lobby","speaking":[]}
+        {"t":5000,"meeting":"aaa-bbbb-ccc","tab":"call","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":6000,"meeting":"aaa-bbbb-ccc","tab":"lobby","speaking":[]}
+        {"t":9000,"meeting":"aaa-bbbb-ccc","tab":"call","speaking":[],"muted":true}
+        {"t":10000,"meeting":"aaa-bbbb-ccc","tab":"lobby","speaking":[]}
+        {"t":13000,"meeting":"aaa-bbbb-ccc","tab":"call","speaking":[]}
+        {"t":14000,"meeting":"aaa-bbbb-ccc","tab":"lobby","speaking":[]}
+        """.write(to: dir.appendingPathComponent("0.jsonl"), atomically: true, encoding: .utf8)
+        #expect(MeetSpeakers.muted(in: dir, from: 0, to: 20_000) == [1000..<11_500])
+        // Nor does it before it joins the call.
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"aaa","tab":"call","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":2000,"meeting":"aaa","tab":"lobby","speaking":[]}
+        {"t":6000,"meeting":"aaa","tab":"lobby","speaking":[],"muted":true}
+        {"t":9000,"meeting":"aaa","tab":"call","speaking":[]}
+        """), between: 0, and: 20_000) == [1000..<9000, 6000..<9000])
     }
 
     @Test("A tab's next report ends its mute, even on the connection its worker opened after a restart")

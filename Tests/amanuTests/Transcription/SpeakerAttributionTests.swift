@@ -657,8 +657,7 @@ struct SpeakerAttributionTests {
 
     /// Our "ok" just before the click, which the engine times 1.2 s late,
     /// into the mute, and which the mix carried before it, is ours: it starts
-    /// in the mute's first `muting`, so it is read as the tracks have it, and
-    /// over a silent far end it is ours.
+    /// in the mute's first `muting`, so its voice decides.
     @Test("Our last word before a mute, timed late into its first moments, stays ours")
     func lateLastWordBeforeAMuteIsOurs() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -680,6 +679,30 @@ struct SpeakerAttributionTests {
                 ],
                 mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [4.85..<10.5])
                 == ["me", "them", "me", "me", "them"])
+    }
+
+    /// The common way to mute: we say "ok", click, and the far end answers
+    /// at once — under the engine's late time for our word.
+    @Test("Our last word timed into a mute stays ours with the far end answering over it")
+    func lateLastWordOverAnAnsweringFarEnd() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(to: mic, seconds: 16, bursts: [(0.5, 2.5), (4.0, 4.6), (11, 13)], gain: 0.08)
+        try Self.writeTrack(to: system, seconds: 16, bursts: [(2.8, 3.8), (5.0, 8.0), (13.5, 15)], gain: 0.1)
+
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: [
+                    Self.seg(0.6, 2.4, "A"), Self.seg(2.9, 3.7, "B"), Self.seg(5.2, 5.8, "A"),
+                    Self.seg(5.9, 7.9, "B"), Self.seg(11.1, 12.9, "A"), Self.seg(13.6, 14.9, "B"),
+                ],
+                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [4.85..<10.5])
+                == ["me", "them", "me", "them", "me", "them"])
     }
 
     /// How loud the far end's echo runs is measured over the mic as it was

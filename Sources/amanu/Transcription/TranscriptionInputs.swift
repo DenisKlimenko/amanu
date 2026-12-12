@@ -265,8 +265,12 @@ struct TranscriptionInputs {
             : nil
         let micMuted = importedSource == nil ? mutedMic() : []
         if !micMuted.isEmpty {
+            // The stretches themselves, in seconds of the session, so that
+            // what attribution made of them can be checked against the log.
             log("the mic was off in Meet for \(micMuted.count) stretch(es), "
-                + "\(Int(micMuted.reduce(0) { $0 + $1.upperBound - $1.lowerBound })) s in all")
+                + "\(Int(micMuted.reduce(0) { $0 + $1.upperBound - $1.lowerBound })) s in all: "
+                + micMuted.map { String(format: "%.1f–%.1f", $0.lowerBound, $0.upperBound) }
+                    .joined(separator: ", "))
         }
         // A settled session's archive is the mix as it stands, unless the
         // mic has to be left out of some of it.

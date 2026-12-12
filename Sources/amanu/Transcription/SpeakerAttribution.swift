@@ -86,10 +86,13 @@ enum SpeakerAttribution {
     /// for lying wholly inside it. The last word before the mic went off can
     /// be timed late into the mute — the report of the mute lands up to a
     /// scan after the click, and the engine's times run a few tenths to a
-    /// second out — and would go to the far end. The price is the far end
-    /// under our voice in a mute's first moments, read as recorded instead.
-    /// Chosen in December 2026 to match `MeetSpeakers.unmuting`, unmeasured
-    /// on real calls, and due to be weighed against them.
+    /// second out — and would go to the far end. One that starts sooner
+    /// goes where its voice went: the tracks cannot tell, as the mix held
+    /// no mic there, and the far end answering over our "ok" would take it.
+    /// The price is the far end under our voice in a mute's first moments,
+    /// which comes to us. Chosen in December 2026 to match
+    /// `MeetSpeakers.unmuting`, unmeasured on real calls, and due to be
+    /// weighed against them.
     static let muting: TimeInterval = 1.5
 
     private enum Side {
@@ -164,13 +167,21 @@ enum SpeakerAttribution {
         //
         // An utterance wholly inside a mute is the far end's, however the
         // tracks read: the mix carried nothing else there. Unless it starts in
-        // the mute's first `muting`, where it may be our last word timed late.
+        // the mute's first `muting`, where it may be our last word timed late,
+        // and is left to its voice.
         let inside = segments.map { segment in
             micMuted.contains { $0.lowerBound + muting <= segment.start && segment.end <= $0.upperBound }
         }
-        var sides: [Side?] = zip(segments, inside).map { segment, inside in
-            guard segment.end > segment.start else { return nil }
-            if inside { return .them }
+        let early = segments.map { segment in
+            micMuted.contains {
+                $0.lowerBound <= segment.start && segment.start < $0.lowerBound + muting
+                    && segment.end <= $0.upperBound
+            }
+        }
+        var sides: [Side?] = segments.indices.map { index in
+            let segment = segments[index]
+            guard segment.end > segment.start, !early[index] else { return nil }
+            if inside[index] { return .them }
             let me = ours.level(
                 from: segment.start - micOffset, to: segment.end - micOffset)
             let them = systemEnvelope.level(

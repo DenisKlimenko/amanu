@@ -107,14 +107,27 @@ enum MeetSpeakers {
     /// order they happened, between two moments. A state ends as it does for
     /// `turns(from:)`. Only a call somebody else spoke in then counts: a tab
     /// left alone in a call, muted, says nothing about what is being recorded.
-    /// And only while no tab of that call has the mic on: a second tab of
+    /// And only while no tab in that call has the mic on: a second tab of
     /// the same call, as Meet's companion mode or a tab joined to present
-    /// opens, sits muted while we talk in the first.
+    /// opens, sits muted while we talk in the first. A tab is in the call
+    /// from its first report that shows it there, a tile speaking or a mute:
+    /// the page Meet shows before joining reports its call too, every few
+    /// seconds and with no mic state, and would otherwise cancel every mute.
     static func muted(from events: [Event], between startMs: Int, and endMs: Int) -> [Range<Int>] {
-        let reported = states(events).filter { $0.end > startMs && $0.event.t < endMs }
+        let all = states(events)
+        let reported = all.filter { $0.end > startMs && $0.event.t < endMs }
         let calls = Set(reported.filter { $0.event.speaking.contains { $0.`self` != true } }
             .map(\.event.meeting))
-        let on = reported.filter { $0.event.muted != true }
+        var joined: [String: Int] = [:]
+        for state in all where !state.event.speaking.isEmpty || state.event.muted == true {
+            let key = "\(state.event.meeting ?? "") \(state.event.tab ?? "")"
+            if joined[key] == nil { joined[key] = state.event.t }
+        }
+        let on = reported.filter { state in
+            guard state.event.muted != true,
+                  let since = joined["\(state.event.meeting ?? "") \(state.event.tab ?? "")"] else { return false }
+            return state.event.t >= since
+        }
         return reported.filter { $0.event.muted == true && calls.contains($0.event.meeting) }
             .flatMap { off in
                 on.filter { $0.event.meeting == off.event.meeting && $0.event.t < off.end && $0.end > off.event.t }
