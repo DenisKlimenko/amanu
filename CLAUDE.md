@@ -33,13 +33,32 @@ Quit the running app before replacing `/Applications/Amanu.app` — deleting a
 bundle does not stop the process using it, and the survivor answers the
 doorbell the new copy is ringing.
 
-Audio paths can only be tested by making a recording by hand. Everything else
-is covered by tests, and `docs/testing/setup-window-manual-checklist.md` covers
+Capture — the devices, the system-audio tap, a real call — needs real
+hardware: the opt-in device tests in the suite (`AMANU_RUN_MIC_TEST=1`), or a
+recording made by hand (`docs/testing/live-pass.md`). The device tests light
+the microphone, switch AirPods that are the default into headset mode, and are
+recorded by an amanu running alongside, so run them only after the person you
+are working for has said that now they will disturb nothing. What happens to a
+recording after capture can be synthesized (`Tests/live`). Everything else is
+covered by tests, and `docs/testing/setup-window-manual-checklist.md` covers
 the setup window — most of it can be driven from a script, and the items that
 genuinely need a person are marked. Before changing that window, read
 `docs/testing/window-shots.md`: it renders both windows to PNG in both
 appearances, and every layout defect this project has found was found by
 looking at one.
+
+When you finish a change, and before you hand it over, propose the
+integration tests it deserves, beyond the tests the change itself needs —
+wherever one makes sense and can be built. For each, say what failure it would
+catch, whether it belongs in `swift test` (free, runs every time — or opt-in
+behind an `AMANU_RUN_*` variable when it needs a real device), in `Tests/live`
+(the engine and backends the config names, so every run of the set pays for
+its minutes of audio and its model calls), or by hand in
+`docs/testing/live-pass.md`, and what it costs. Build none of them until the
+person you are working for has picked. If none would make sense, say so in one
+line. When a change touches transcription, attribution, naming or the summary,
+or a merge brings in changes nobody has read, also offer a run of the live
+set, with its cost. `Tests/live/README.md` says what each level is for.
 
 ## Two standing decisions
 
