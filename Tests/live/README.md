@@ -160,7 +160,7 @@ case's tracks — with that of the last pass of the whole set. If anything
 changed, it runs the whole set; if nothing did, `CC-control` alone, which still
 catches a service changing what a model does under the same name. A set that
 came out anything but a pass runs in full next time, until it passes or the
-reference is reset: any outcome but a pass, of any run that got as far as running a case, forgets the last pass.
+reference is reset: any outcome of any run but a pass (10) or could not run (17) forgets the last pass.
 
 The scheduler fetches and checks out the branch's tip, detached, in a worktree
 of its own before calling `run.py`, so the tested build is the latest and
