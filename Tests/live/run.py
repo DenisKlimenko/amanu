@@ -81,19 +81,30 @@ def score(utts, segments):
     label_at = [segments[j]["speaker"] for _, j in stream]
     need = [len(words(u["text"])) for u in utts]
 
-    def found(i, pos):
-        return len(pos) >= (need[i] if need[i] <= 3 else SHARE * need[i])
+    def place(pos):
+        """Where an utterance is: the longest run of its matched words with at
+        most two others between neighbours. The alignment can lend it a few
+        words from elsewhere — from a stretch transcribed twice, where the
+        long case's lines share most of their words — and a span from the
+        first of them to the last would swallow that stretch whole."""
+        runs = [[pos[0]]]
+        for k in pos[1:]:
+            (runs[-1].append(k) if k - runs[-1][-1] <= 3 else runs.append([k]))
+        return max(runs, key=len)
+
+    def found(stream_part):
+        places = {i: place(p) for i, p in align(utts, stream_part).items()}
+        return {i: p for i, p in places.items() if len(p) >= (need[i] if need[i] <= 3 else SHARE * need[i])}
 
     # First in order; then what is left of the transcript, which finds an
     # utterance the engine put out of order, or a stretch transcribed twice.
-    first = {i: p for i, p in align(utts, [(w, k) for k, (w, _) in enumerate(stream)]).items() if found(i, p)}
+    first = found([(w, k) for k, (w, _) in enumerate(stream)])
     covered = set()
     for p in first.values():
-        covered.update(range(min(p), max(p) + 1))
-    second = {i: p for i, p in align(utts, [(w, k) for k, (w, _) in enumerate(stream) if k not in covered]).items()
-              if found(i, p)}
+        covered.update(range(p[0], p[-1] + 1))
+    second = found([(w, k) for k, (w, _) in enumerate(stream) if k not in covered])
     for p in second.values():
-        covered.update(range(min(p), max(p) + 1))
+        covered.update(range(p[0], p[-1] + 1))
 
     def label(p):
         return max(sorted(set(label_at[k] for k in p)), key=lambda l: sum(label_at[k] == l for k in p))
@@ -244,6 +255,18 @@ def self_check():
     assert counts(score(utts, [same[0], seg("them A", 1), seg("A", 2), same[3]]))["wrong_side"] == 2
     assert counts(score(utts, same + [{"speaker": "me", "text": "Hoover noise words here."}]))["extra"] == 4
     assert counts(score(utts, [same[2], same[0], same[1], same[3]])) == dict.fromkeys(COUNTS, 0)  # out of order
+    # The long case's lines share most of their words: a stretch of them
+    # transcribed twice is still found twice, and a line made up of the same
+    # words is still extra.
+    parts = (("the design team", "legal", "operations"), ("will review", "has finished", "plans to retire"),
+             ("the search index", "the pricing page", "the backup schedule"), ("next week", "in January"))
+    lines = [{"side": "me", "text": f"{a} {b} {c} {d}."} for a in parts[0] for b in parts[1] for c in parts[2]
+             for d in parts[3]]
+    segs = [{"speaker": "me", "text": u["text"]} for u in lines]
+    for k in (5, 20, 40):
+        assert counts(score(lines, segs[:k] + segs[k - 2:k] + segs[k:]))["twice"] == 2
+        made_up = {"speaker": "me", "text": "The search index has finished legal next week."}
+        assert counts(score(lines, segs[:k] + [made_up] + segs[k:]))["extra"] >= 7
     misheard = {"speaker": "me", "text": "The bill went out yesterday evening and we have seen no crash report."}
     assert counts(score(utts, [same[0], same[1], misheard, same[3]]))["lost"] == 0
     assert counts(score(utts, [same[0], {"speaker": "me", "text": "Shore."}, same[2], same[3]]))["lost"] == 1
@@ -261,7 +284,7 @@ def tolerance(ref, c):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-audio-minutes", type=float, default=os.environ.get("AMANU_LIVE_MAX_AUDIO_MINUTES"),
-                    help="refuse a run that would send more audio than this; required, no default")
+                    help="refuse a run whose cases add up to more minutes of audio than this; required, no default")
     ap.add_argument("--binary", help="test this amanu instead of building the checkout")
     ap.add_argument("--reference", action="store_true", help="three passes that set the reference")
     ap.add_argument("--scheduled", action="store_true",
@@ -273,7 +296,7 @@ def main():
         return self_check()
 
     STATE.mkdir(parents=True, exist_ok=True)
-    run_dir = STATE / "runs" / time.strftime("%Y-%m-%d-%H%M%S")
+    run_dir = STATE / "runs" / f'{time.strftime("%Y-%m-%d-%H%M%S")}-{os.getpid()}'
     run_dir.mkdir(parents=True)
     work = run_dir / "work"
     work.mkdir()
@@ -358,8 +381,12 @@ def run(a, run_dir, work, result):
         ref_file.write_text(json.dumps(reference, indent=2))
     else:
         code = judge(runs, reference, result, whole)
+    # Anything but a pass forgets the last pass, so that the next scheduled
+    # run tries the whole set again rather than the control call alone.
     if code == 10 and whole and set(cases) == set(stamp["cases"]):
         last_pass.write_text(json.dumps(stamp, indent=2))
+    elif code != 10:
+        last_pass.unlink(missing_ok=True)
     return code
 
 

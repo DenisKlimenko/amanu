@@ -103,7 +103,8 @@ For each case, from the transcript read as one run of words, without case or
 punctuation:
 
 - **lost**: utterances not found. An utterance is found where at least 70% of
-  its words come in their order — all of them for three words or fewer;
+  its words come in their order, close together — all of them for three words
+  or fewer;
 - **wrong side**: utterances found under any label but their own side's
   (`me…` for ours, `them…` for theirs; the engine's bare `A` is wrong for
   both), by the segment holding most of their words;
@@ -139,7 +140,7 @@ scoring cannot quietly pass from then on.
 | code | outcome | meaning |
 |---|---|---|
 | 17 | could not run | no ceiling or over it, `on_stop`, uncommitted changes, a failed build, a missing voice, the lock, three hours of waiting |
-| 13 | timed out | a case hit twenty minutes; a service asking us to wait looks the same as a hang from outside |
+| 13 | timed out | a case hit twenty minutes; from outside, a service that never answers looks the same as a hang |
 | 12 | failed | `process` exited non-zero, no transcript, or names or the summary `failed` or `pending`. A transcription the service refused is a failure too: from outside, a request we broke is refused just like a missing key |
 | 11 | worse | over the reference's tolerance, in a case or summed |
 | 14 | inconclusive | the transcript is fine, but names or the summary were `deferred`, or failed on a lapsed CLI sign-in |
@@ -159,14 +160,15 @@ case's tracks — with that of the last pass of the whole set. If anything
 changed, it runs the whole set; if nothing did, `CC-control` alone, which still
 catches a service changing what a model does under the same name. A set that
 came out anything but a pass runs in full next time, until it passes or the
-reference is reset.
+reference is reset: any outcome but a pass, of any run, forgets the last pass.
 
 The scheduler fetches and checks out the branch's tip, detached, in a worktree
 of its own before calling `run.py`, so the tested build is the latest and
 nobody's checkout moves. Any scheduler will do as long as every exit but 10
 reaches a person in a way they cannot miss. A scheduler that has stopped
-cannot report itself, so something else should notice a last pass older than
-about forty days.
+cannot report itself, so something else should notice when the newest run
+that passed — `runs/*/result.json` with `"outcome": 10` — is older than about
+forty days.
 
 ## On a pull request
 
