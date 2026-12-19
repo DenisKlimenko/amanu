@@ -168,4 +168,37 @@ struct OfflineEchoTests {
         #expect(energy(cleaned, speech) > energy(local, speech) * 0.7)
     }
 
+    // LocalVQE's own bulk-delay estimate locks once, a few seconds in, and is
+    // never revised. Here the first four seconds carry a 300 ms echo, which it
+    // would lock onto; the call then settles at 50 ms, below the lock, and
+    // that echo would pass untouched for the rest of the call. Amanu turns
+    // the estimate off, so the adaptive filter follows the change; with the
+    // estimate on, this test fails.
+    @Test(
+        "LocalVQE keeps suppressing echo after the delay drops below what the first seconds suggested",
+        .enabled(if: LocalVQEGate.runs)
+    )
+    func followsDelayBelowEarlyEstimate() throws {
+        let n = 20 * 16_000
+        let far = signal(seed: 10, count: n)
+        var mic = [Float](repeating: 0, count: n)
+        for i in 4_800..<n {
+            mic[i] = i < 4 * 16_000 ? 0.65 * far[i - 4_800] : 0.65 * far[i - 800]
+        }
+        let canceller = try EchoCanceller()
+        var cleaned: [Float] = []
+        for i in stride(from: 0, to: n, by: 256) {
+            if let frame = try canceller.process(
+                microphone: Array(mic[i..<i+256]),
+                reference: Array(far[i..<i+256])) {
+                cleaned += frame
+            }
+        }
+        cleaned += try canceller.finish() ?? []
+        let late = 12*16_000..<19*16_000
+        let before = late.reduce(0) { $0 + Double(mic[$1] * mic[$1]) }
+        let after = late.reduce(0) { $0 + Double(cleaned[$1] * cleaned[$1]) }
+        #expect(after < before * 0.063)
+    }
+
 }
