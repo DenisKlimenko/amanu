@@ -1,0 +1,43 @@
+diff --git a/ggml/localvqe_api.cpp b/ggml/localvqe_api.cpp
+index 7feffbad506d387f4110455c2337df0c5825a311..ae4f20b826ab30ad361460ffbc04f1c5ebedfc3b 100644
+--- a/ggml/localvqe_api.cpp
++++ b/ggml/localvqe_api.cpp
+@@ -800,6 +800,13 @@ LOCALVQE_API int localvqe_set_noise_gate(localvqe_ctx_t handle,
+     return 0;
+ }
+ 
++LOCALVQE_API int localvqe_set_prealign(localvqe_ctx_t handle, int enabled) {
++    if (!handle) return -1;
++    auto* ctx = reinterpret_cast<localvqe_ctx*>(handle);
++    ctx->daf.enable_prealign = (enabled != 0);
++    return 0;
++}
++
+ LOCALVQE_API int localvqe_get_noise_gate(localvqe_ctx_t handle,
+                                         int* enabled_out,
+                                         float* threshold_dbfs_out) {
+diff --git a/ggml/localvqe_api.h b/ggml/localvqe_api.h
+index 841f050f02f1070ecdc0a0e776c04192c9f97696..a42f3d92f2efa2b993384bc2141d0aa058c17bf2 100644
+--- a/ggml/localvqe_api.h
++++ b/ggml/localvqe_api.h
+@@ -278,6 +278,20 @@ LOCALVQE_API int localvqe_get_noise_gate(localvqe_ctx_t ctx,
+                                         int* enabled_out,
+                                         float* threshold_dbfs_out);
+ 
++/**
++ * Enable or disable the DAF front-end's bulk-delay estimate (GCC-PHAT
++ * prealignment). On by default. When disabled the reference is never
++ * shifted and the adaptive filter's 1.024 s window covers the delay on its
++ * own. The estimate locks once, a few seconds in, and is never revised, so a
++ * lock above the true delay makes the echo non-causal for the rest of the
++ * stream. Call before the first frame; for the cascade model localvqe_reset
++ * keeps the setting. GTCRN models and a standalone front-end set their own
++ * delay handling and ignore it, as do models without a DAF front-end.
++ *
++ * Returns 0 on success, negative on error.
++ */
++LOCALVQE_API int localvqe_set_prealign(localvqe_ctx_t ctx, int enabled);
++
+ #ifdef __cplusplus
+ }
+ #endif

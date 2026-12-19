@@ -43,6 +43,8 @@ def main() -> None:
         ctypes.POINTER(ctypes.c_float),
     ]
     library.localvqe_process_frame_f32.restype = ctypes.c_int
+    library.localvqe_set_prealign.argtypes = [ctypes.c_size_t, ctypes.c_int]
+    library.localvqe_set_prealign.restype = ctypes.c_int
 
     context = library.localvqe_new(str(MODEL).encode())
     if not context:
@@ -52,6 +54,8 @@ def main() -> None:
             fail("LocalVQE model is not 16 kHz")
         if library.localvqe_hop_length(context) != 256:
             fail("LocalVQE model does not use 256-sample hops")
+        if library.localvqe_set_prealign(context, 0) != 0:
+            fail("LocalVQE could not disable its delay estimate")
         mic = (ctypes.c_float * 256)(*([0.1] * 256))
         far = (ctypes.c_float * 256)(*([0.0] * 256))
         output = (ctypes.c_float * 256)()

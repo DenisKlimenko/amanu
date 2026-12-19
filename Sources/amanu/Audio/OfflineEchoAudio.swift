@@ -31,11 +31,10 @@ enum OfflineEchoAudio {
         cancellerFactory: () throws -> EchoCanceller = { try EchoCanceller() }
     ) throws -> Result {
         let mic = try Reader(microphone), far = try Reader(system)
-        // LocalVQE's delay estimator uses absolute stream time and can lock
-        // after its first few seconds. Decide the truly all-silent case with
-        // a separate bounded preflight so any stream that later contains a
-        // reference advances the model from t=0 rather than resetting its
-        // clock at the first nonzero sample.
+        // A bounded preflight decides the truly all-silent case without
+        // loading the model. Any stream that does contain a reference runs
+        // through the model from t=0, so its output stays on the source
+        // timeline and does not depend on where playback first begins.
         let hasReferenceActivity = try containsReferenceActivity(system)
         // The cache namespace is tied to the processor revision and actual
         // sources. Raw AssemblyAI/OpenAI responses must never be reused here.
@@ -100,8 +99,8 @@ enum OfflineEchoAudio {
 
         // The arrays are bounded; the LocalVQE context is deliberately not.
         // Its recurrent and adaptive state stays warm across the whole meeting.
-        // The early GCC bulk-delay estimate is fixed after acquisition, so this
-        // does not promise reacquisition after an arbitrary route-delay change.
+        // The bulk-delay estimate is off (see LocalVQEBackend), so the adaptive
+        // filter's one-second window is all that follows a route-delay change.
         // Every non-final window must end on a model hop. Padding belongs only
         // at EOF; inserting it between windows would corrupt LocalVQE's warm
         // recurrent/adaptive state even though the output file stays the same

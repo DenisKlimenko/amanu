@@ -27,5 +27,6 @@ from whisper.cpp's maintainers. The model is MIT-licensed, revision-pinned,
 and verified by size and SHA-256 before use; it is not bundled with the app.
 
 The LocalVQE build uses a small Amanu macOS packaging patch to produce one
-self-contained Intel dylib instead of runtime-loaded CPU-variant libraries.
+self-contained Intel dylib instead of runtime-loaded CPU-variant libraries,
+and a second small patch that exposes a switch for its bulk-delay estimate.
 The inference implementation and model are otherwise the pinned upstream work.

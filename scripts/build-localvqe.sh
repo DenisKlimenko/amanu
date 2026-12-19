@@ -13,7 +13,9 @@ MODEL_SHA="b6e43138588a83bfe903ab5e143b4020b91c1e1629f5a575ac5855ff0003c731"
 SOURCE_REV="f53063c9eb2a85f96479867d1dd911dc3bf6319b"
 GGML_REV="c044a8eeae2591faa0950c8b5e514cbc4bbfc4ca"
 # SHA-256 of approved diffs with full object IDs (not Git's variable abbreviations).
-MACOS_PATCH_SHA="0e8dc01c74faa8a014f2782546d6b58631abecc32b747cc10efa7b6121cfd3cf"
+# The parent digest covers both patches below, applied in order.
+PARENT_PATCHES="localvqe-macos.patch localvqe-prealign.patch"
+PARENT_PATCH_SHA="03d2439c8c8658b20cc3edac8863e43eede298f4f09781eb62e1d7dcde1a97ee"
 GGML_GRU_PATCH_SHA="4d8b39b91707d984f6ba6a529b821effe4844730a6f0571f42a21c5b0c5b11c7"
 MINIMUM_MACOS=${AMANU_MINIMUM_MACOS:-14.2}
 if [ -n "${AMANU_CMAKE:-}" ]; then
@@ -46,16 +48,18 @@ test "$(git -C "$SOURCE" rev-parse HEAD)" = "$SOURCE_REV" \
 test "$(git -C "$SOURCE/ggml/vendor/ggml" rev-parse HEAD)" = "$GGML_REV" \
     || { echo "ggml source is not pinned at $GGML_REV" >&2; exit 1; }
 
-if git -C "$SOURCE" apply --check "$ROOT/scripts/localvqe-macos.patch" 2>/dev/null; then
-    git -C "$SOURCE" apply "$ROOT/scripts/localvqe-macos.patch"
-elif ! git -C "$SOURCE" apply --reverse --check "$ROOT/scripts/localvqe-macos.patch" 2>/dev/null; then
-    echo "LocalVQE macOS patch does not apply to the pinned revision" >&2
-    exit 1
-fi
+for PATCH in $PARENT_PATCHES; do
+    if git -C "$SOURCE" apply --check "$ROOT/scripts/$PATCH" 2>/dev/null; then
+        git -C "$SOURCE" apply "$ROOT/scripts/$PATCH"
+    elif ! git -C "$SOURCE" apply --reverse --check "$ROOT/scripts/$PATCH" 2>/dev/null; then
+        echo "LocalVQE $PATCH does not apply to the pinned revision" >&2
+        exit 1
+    fi
+done
 
 "$ROOT/scripts/verify-localvqe-source.sh" \
     "$SOURCE" "$SOURCE_REV" "$GGML_REV" \
-    "$MACOS_PATCH_SHA" "$GGML_GRU_PATCH_SHA" \
+    "$PARENT_PATCH_SHA" "$GGML_GRU_PATCH_SHA" \
     --allow-unpatched-ggml
 
 mkdir -p "$OUT/model" "$OUT/lib" "$OUT/licenses"
@@ -86,7 +90,7 @@ done
 # ggml does not contain it. Validate every tracked file before compiling.
 "$ROOT/scripts/verify-localvqe-source.sh" \
     "$SOURCE" "$SOURCE_REV" "$GGML_REV" \
-    "$MACOS_PATCH_SHA" "$GGML_GRU_PATCH_SHA"
+    "$PARENT_PATCH_SHA" "$GGML_GRU_PATCH_SHA"
 
 for ARCH in arm64 x86_64; do
     BUILD="$OUT/build-$ARCH"
@@ -95,7 +99,7 @@ done
 
 "$ROOT/scripts/verify-localvqe-source.sh" \
     "$SOURCE" "$SOURCE_REV" "$GGML_REV" \
-    "$MACOS_PATCH_SHA" "$GGML_GRU_PATCH_SHA"
+    "$PARENT_PATCH_SHA" "$GGML_GRU_PATCH_SHA"
 
 ARM_LIBRARY="$OUT/build-arm64/liblocalvqe.0.1.0.dylib"
 X86_LIBRARY="$OUT/build-x86_64/liblocalvqe.0.1.0.dylib"
@@ -118,8 +122,8 @@ fi
 cp "$SOURCE/LICENSE" "$OUT/licenses/LocalVQE-LICENSE"
 cp "$SOURCE/ggml/vendor/ggml/LICENSE" "$OUT/licenses/ggml-LICENSE"
 LIBRARY_SHA=$(shasum -a 256 "$OUT/lib/liblocalvqe.dylib" | awk '{print $1}')
-printf '{\n  "localvqe_revision": "%s",\n  "macos_patch_sha256": "%s",\n  "ggml_revision": "%s",\n  "ggml_gru_patch_sha256": "%s",\n  "model_revision": "%s",\n  "model": "%s",\n  "model_sha256": "%s",\n  "unsigned_library_sha256": "%s",\n  "architectures": ["arm64", "x86_64"]\n}\n' \
-    "$SOURCE_REV" "$MACOS_PATCH_SHA" "$GGML_REV" "$GGML_GRU_PATCH_SHA" \
+printf '{\n  "localvqe_revision": "%s",\n  "parent_patch_sha256": "%s",\n  "ggml_revision": "%s",\n  "ggml_gru_patch_sha256": "%s",\n  "model_revision": "%s",\n  "model": "%s",\n  "model_sha256": "%s",\n  "unsigned_library_sha256": "%s",\n  "architectures": ["arm64", "x86_64"]\n}\n' \
+    "$SOURCE_REV" "$PARENT_PATCH_SHA" "$GGML_REV" "$GGML_GRU_PATCH_SHA" \
     "$MODEL_REV" "$MODEL_NAME" "$MODEL_SHA" "$LIBRARY_SHA" \
     > "$OUT/verification.json"
 

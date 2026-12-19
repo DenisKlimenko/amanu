@@ -11,7 +11,7 @@ protocol EchoCancellationBackend: AnyObject {
 enum LocalVQEAssets {
     static let modelName = "localvqe-v1.4-aec-200K-f32.gguf"
     static let modelSHA256 = "b6e43138588a83bfe903ab5e143b4020b91c1e1629f5a575ac5855ff0003c731"
-    static let processorVersion = "localvqe-v1.4-aec-200k-f32-amanu-v4"
+    static let processorVersion = "localvqe-v1.4-aec-200k-f32-amanu-v5"
 
     struct URLs {
         let library: URL
@@ -103,6 +103,7 @@ private final class LocalVQEBackend: EchoCancellationBackend {
     private typealias IntegerProperty = @convention(c) (UInt) -> Int32
     private typealias LastError = @convention(c) (UInt) -> UnsafePointer<CChar>?
     private typealias SetNoiseGate = @convention(c) (UInt, Int32, Float) -> Int32
+    private typealias SetPrealign = @convention(c) (UInt, Int32) -> Int32
 
     let sampleRate: Int
     let hopSize: Int
@@ -151,6 +152,8 @@ private final class LocalVQEBackend: EchoCancellationBackend {
                 try symbol("localvqe_hop_length"), to: IntegerProperty.self)
             let setNoiseGate = unsafeBitCast(
                 try symbol("localvqe_set_noise_gate"), to: SetNoiseGate.self)
+            let setPrealign = unsafeBitCast(
+                try symbol("localvqe_set_prealign"), to: SetPrealign.self)
 
             context = modelURL.path.withCString { newContext($0) }
             guard context != 0 else {
@@ -168,6 +171,17 @@ private final class LocalVQEBackend: EchoCancellationBackend {
                 freeContext(context)
                 throw EchoCancellationError.processing(
                     code: gateResult, message: "could not disable the residual noise gate")
+            }
+            // The front-end's delay estimate locks at its first confident reading
+            // and is never revised. In about one call in twelve it locks above the
+            // true delay and the echo stays for the whole call; later, clock drift
+            // moves the true delay under it. Unshifted, the adaptive filter's
+            // one-second window covers every delay these calls have shown but one.
+            let prealignResult = setPrealign(context, 0)
+            guard prealignResult == 0 else {
+                freeContext(context)
+                throw EchoCancellationError.processing(
+                    code: prealignResult, message: "could not disable the delay estimate")
             }
         } catch {
             dlclose(library)

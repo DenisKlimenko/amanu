@@ -10,13 +10,13 @@ The processor is LocalVQE v1.4-AEC 203K in echo-only mode. Noise gating, noise
 suppression and gain control are disabled. Its adaptive filter receives the
 microphone and far-end reference continuously at 16 kHz in 256-sample hops. A
 single model context receives every hop from the start of the meeting and stays
-warm across bounded I/O windows. LocalVQE's GCC estimates a bulk delay during
-early acquisition and freezes it after a confident estimate; the adaptive
-filter can follow residual changes only within its modeled range. Amanu does
-not promise reacquisition after an arbitrary playback-route or clock-delay
-change. Every non-final window contains 937 complete hops (239,872 samples, or
-14.992 seconds); zero padding is introduced only once at the true end of the
-stream.
+warm across bounded I/O windows. Amanu turns off LocalVQE's GCC bulk-delay
+estimate, which froze after its first confident lock and in some calls locked
+above the true delay for the rest of the call; the adaptive filter's one-second
+window covers the delay unshifted. Amanu does not promise to follow a
+playback-route or clock-delay change beyond that window. Every non-final window
+contains 937 complete hops (239,872 samples, or 14.992 seconds); zero padding is
+introduced only once at the true end of the stream.
 
 The file model emits the preceding hop. Amanu discards its startup output and
 feeds one final zero hop to retain the last 16 ms, keeping the result aligned
@@ -24,9 +24,8 @@ and equal in duration to the source timeline. A bounded preflight identifies a
 reference that is silent for the entire recording; that case avoids loading the
 native model and preserves the microphone exactly. If playback occurs anywhere
 in the recording, leading silence still advances the model from absolute t=0
-while the output selector preserves those microphone samples exactly. This is
-required because starting the model at the first nonzero reference would shift
-GCC's acquisition clock and could lock a different bulk delay. After reference
+while the output selector preserves those microphone samples exactly. This keeps
+the model's adaptive state on the source timeline. After reference
 activity, the model output remains selected for exactly 16,000 samples of
 reference silence so delayed device echo and room decay are not restored.
 Sustained silence after that holdoff uses the original microphone again; the
