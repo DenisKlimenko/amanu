@@ -18,8 +18,8 @@ import Foundation
 /// whether there was echo: how far the microphone on those same hops sits
 /// above its own floor while the far end is silent.
 struct EchoSuppression: Sendable, Equatable {
-    /// Cancelled over original energy on the echo hops of the whole call, in
-    /// dB, or nil when the far end never played long enough to judge.
+    /// The median minute of `minutesDB`, or nil when the far end never played
+    /// long enough to judge.
     let wholeCallDB: Double?
     /// The same, minute by minute; nil for a minute without enough playback.
     let minutesDB: [Double?]
@@ -58,7 +58,7 @@ struct EchoSuppression: Sendable, Equatable {
     /// and of the reference, all on the same hops.
     init(microphone: [Float], cleaned: [Float], reference: [Float]) {
         let count = min(microphone.count, cleaned.count, reference.count)
-        var minutes: [Double?] = [], before = 0.0, after = 0.0, echo: [Float] = []
+        var minutes: [Double?] = [], echo: [Double] = []
         for start in stride(from: 0, to: count, by: Self.hopsPerMinute) {
             let hops = (start..<min(count, start + Self.hopsPerMinute)).filter { reference[$0] > Self.playing }
             guard hops.count >= 200 else { minutes.append(nil); continue }
@@ -66,19 +66,28 @@ struct EchoSuppression: Sendable, Equatable {
             let quiet = hops.filter { microphone[$0] <= median }
             let b = quiet.reduce(0.0) { $0 + Double(microphone[$1]) }
             let a = quiet.reduce(0.0) { $0 + Double(cleaned[$1]) }
-            minutes.append(Self.decibels(a, b))
-            before += b; after += a
-            echo += quiet.map { microphone[$0] }
+            minutes.append(b > 0 ? Self.decibels(a, b) : nil)
+            echo.append(b / Double(quiet.count))
         }
+        // Every minute counts once. Summing energy across minutes would let
+        // one minute of someone talking over the far end, whose quiet half
+        // is speech the canceller rightly keeps, outweigh an hour of echo.
         minutesDB = minutes
-        wholeCallDB = before > 0 ? Self.decibels(after, before) : nil
-        let floor = (0..<count).filter { reference[$0] < Self.silent }.map { microphone[$0] }.sorted()
-        if floor.count >= 500, !echo.isEmpty {
-            let echoMean = echo.reduce(0.0) { $0 + Double($1) } / Double(echo.count)
-            echoOverFloorDB = Self.decibels(echoMean, Double(floor[floor.count / 5]))
+        wholeCallDB = Self.median(minutes.compactMap { $0 })
+        // Exact zeros are a gated or padded microphone, not a room floor.
+        let floor = (0..<count).filter { reference[$0] < Self.silent && microphone[$0] > 0 }
+            .map { microphone[$0] }.sorted()
+        if floor.count >= 500, let echoEnergy = Self.median(echo) {
+            echoOverFloorDB = Self.decibels(echoEnergy, Double(floor[floor.count / 5]))
         } else {
             echoOverFloorDB = nil
         }
+    }
+
+    private static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted(), middle = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
     }
 
     private static func decibels(_ numerator: Double, _ denominator: Double) -> Double {
@@ -87,7 +96,7 @@ struct EchoSuppression: Sendable, Equatable {
 
     /// What meta.json keeps.
     var metadata: [String: Any] {
-        func rounded(_ value: Double?) -> Any { value.map { ($0 * 10).rounded() / 10 } ?? NSNull() }
+        func rounded(_ value: Double?) -> Any { value.map { ($0 * 10).rounded() / 10 + 0 } ?? NSNull() }
         return [
             "suppression_db": rounded(wholeCallDB),
             "suppression_db_by_minute": minutesDB.map(rounded),
