@@ -615,15 +615,38 @@ actor TranscriptionCoordinator {
             ]])
             return nil
         }
-        SessionState.update(dir, with: ["audio_echo_cancellation": [
+        var record: [String: Any] = [
             "processor": LocalVQEAssets.processorVersion,
             "model_sha256": LocalVQEAssets.modelSHA256,
             "sample_rate": EchoCanceller.sampleRate,
             "frames": prepared.frames,
             "cache_directory": prepared.directory.lastPathComponent,
-        ]])
-        log(dir, "audio echo cancellation complete; original tracks kept")
+        ]
+        let check = prepared.suppression
+        record.merge(check?.metadata ?? [:]) { $1 }
+        // A cancellation that left the echo in is no better than the raw
+        // microphone and loses what the text-level echo filter does with
+        // raw audio, so the raw tracks are transcribed instead.
+        if check?.failed == true {
+            record["fell_back_to_raw_audio"] = true
+            SessionState.update(dir, with: ["audio_echo_cancellation": record])
+            log(dir, "echo cancellation left the echo in — \(Self.describe(check)); "
+                + "transcribing the tracks as recorded")
+            prepared.removeAudio()
+            return nil
+        }
+        SessionState.update(dir, with: ["audio_echo_cancellation": record])
+        log(dir, "audio echo cancellation complete — \(Self.describe(check)); original tracks kept")
         return prepared
+    }
+
+    private static func describe(_ check: EchoSuppression?) -> String {
+        guard let check, let whole = check.wholeCallDB else { return "too little playback to judge" }
+        let minutes = check.minutesDB.compactMap { $0 }.count
+        let echo = check.echoOverFloorDB.map { String(format: "echo %+.0f dB over the floor", $0) }
+            ?? "no floor to judge echo by"
+        return String(format: "suppression %.1f dB, %d of %d minutes weak, ", whole, check.weakMinutes, minutes)
+            + (check.echoHeard ? echo : "no echo heard (\(echo))")
     }
 
     private func log(_ dir: URL, _ message: String) {

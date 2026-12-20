@@ -1,0 +1,99 @@
+import Foundation
+
+/// How much echo offline cancellation took out of the microphone, judged from
+/// the audio it ran on.
+///
+/// LocalVQE fails silently: a delay it cannot follow leaves the echo in, and
+/// the cleaned track looks no different from a good one in meta.json or the
+/// log. The measure compares the microphone before and after cancellation on
+/// the 16 ms hops where the far end is playing and the microphone is in the
+/// quieter half of such hops in that minute — the far end talking and the
+/// person at the Mac silent, so what the microphone holds is mostly echo.
+/// It is an approximation, with no clean recording of the near voice to
+/// compare with, but it separates the failure (0…−4 dB) from the working
+/// canceller (−7…−16 dB) on the recordings it was tuned on.
+///
+/// About 0 dB means nothing on a call with no echo to remove (headphones, a
+/// far end too quiet to reach the microphone), so the measure also says
+/// whether there was echo: how far the microphone on those same hops sits
+/// above its own floor while the far end is silent.
+struct EchoSuppression: Sendable, Equatable {
+    /// Cancelled over original energy on the echo hops of the whole call, in
+    /// dB, or nil when the far end never played long enough to judge.
+    let wholeCallDB: Double?
+    /// The same, minute by minute; nil for a minute without enough playback.
+    let minutesDB: [Double?]
+    /// The microphone on echo hops over its floor while the far end is
+    /// silent, in dB, or nil when either is missing.
+    let echoOverFloorDB: Double?
+
+    /// Below this the microphone holds nothing the far end put there. Calls
+    /// with echo measured +15…+37 dB, calls without −6…+1 dB.
+    static let echoThresholdDB = 10.0
+    /// Above this the cancellation did not work. Working calls measured
+    /// −7…−16 dB over the whole call, the failures it is here to catch −1.5
+    /// and −3.6 dB.
+    static let failureThresholdDB = -5.0
+    /// A minute whose suppression is above this counts as weak in the log.
+    static let weakMinuteDB = -3.0
+
+    var echoHeard: Bool { (echoOverFloorDB ?? -.infinity) >= Self.echoThresholdDB }
+    /// Echo was there and the cancellation left it in.
+    var failed: Bool { echoHeard && (wholeCallDB ?? -.infinity) > Self.failureThresholdDB }
+    var weakMinutes: Int { minutesDB.compactMap { $0 }.filter { $0 > Self.weakMinuteDB }.count }
+
+    /// Mean square of a hop.
+    static func energy(_ samples: ArraySlice<Float>) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        return samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)
+    }
+
+    /// −50 dBFS RMS: the far end is playing.
+    static let playing: Float = 0.003 * 0.003
+    /// −70 dBFS RMS: the far end is silent.
+    static let silent: Float = 0.0003 * 0.0003
+    static let hopsPerMinute = 60 * EchoCanceller.sampleRate / EchoCanceller.frameSize
+
+    /// Per-hop mean squares of the microphone before and after cancellation
+    /// and of the reference, all on the same hops.
+    init(microphone: [Float], cleaned: [Float], reference: [Float]) {
+        let count = min(microphone.count, cleaned.count, reference.count)
+        var minutes: [Double?] = [], before = 0.0, after = 0.0, echo: [Float] = []
+        for start in stride(from: 0, to: count, by: Self.hopsPerMinute) {
+            let hops = (start..<min(count, start + Self.hopsPerMinute)).filter { reference[$0] > Self.playing }
+            guard hops.count >= 200 else { minutes.append(nil); continue }
+            let median = hops.map { microphone[$0] }.sorted()[hops.count / 2]
+            let quiet = hops.filter { microphone[$0] <= median }
+            let b = quiet.reduce(0.0) { $0 + Double(microphone[$1]) }
+            let a = quiet.reduce(0.0) { $0 + Double(cleaned[$1]) }
+            minutes.append(Self.decibels(a, b))
+            before += b; after += a
+            echo += quiet.map { microphone[$0] }
+        }
+        minutesDB = minutes
+        wholeCallDB = before > 0 ? Self.decibels(after, before) : nil
+        let floor = (0..<count).filter { reference[$0] < Self.silent }.map { microphone[$0] }.sorted()
+        if floor.count >= 500, !echo.isEmpty {
+            let echoMean = echo.reduce(0.0) { $0 + Double($1) } / Double(echo.count)
+            echoOverFloorDB = Self.decibels(echoMean, Double(floor[floor.count / 5]))
+        } else {
+            echoOverFloorDB = nil
+        }
+    }
+
+    private static func decibels(_ numerator: Double, _ denominator: Double) -> Double {
+        10 * log10((numerator + 1e-20) / (denominator + 1e-20))
+    }
+
+    /// What meta.json keeps.
+    var metadata: [String: Any] {
+        func rounded(_ value: Double?) -> Any { value.map { ($0 * 10).rounded() / 10 } ?? NSNull() }
+        return [
+            "suppression_db": rounded(wholeCallDB),
+            "suppression_db_by_minute": minutesDB.map(rounded),
+            "echo_over_floor_db": rounded(echoOverFloorDB),
+            "echo_heard": echoHeard,
+            "weak_minutes": weakMinutes,
+        ]
+    }
+}

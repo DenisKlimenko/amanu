@@ -14,6 +14,9 @@ enum OfflineEchoAudio {
     struct Result: Sendable {
         let directory: URL
         let frames: Int64
+        /// How much echo the cancellation took out, or nil when the
+        /// reference was silent throughout and the model never ran.
+        var suppression: EchoSuppression?
         var microphone: URL { directory.appendingPathComponent("mic.caf") }
         var system: URL { directory.appendingPathComponent("system.caf") }
 
@@ -50,11 +53,11 @@ enum OfflineEchoAudio {
         let work = directory.appendingPathComponent(".transcription-aec-v3-\(digest.prefix(20))", isDirectory: true)
         try FileManager.default.createDirectory(
             at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let result = Result(directory: work, frames: max(mic.totalFrames, far.totalFrames))
+        var result = Result(directory: work, frames: max(mic.totalFrames, far.totalFrames))
         result.removeAudio()
         var completed = false
         defer { if !completed { result.removeAudio() } }
-        try write(
+        result.suppression = try write(
             microphone: mic,
             reference: far,
             hasReferenceActivity: hasReferenceActivity,
@@ -79,7 +82,7 @@ enum OfflineEchoAudio {
         hasReferenceActivity: Bool,
         result: Result,
         cancellerFactory: () throws -> EchoCanceller
-    ) throws {
+    ) throws -> EchoSuppression? {
         let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
         let settings = AudioFormats.pcmSettings(sampleRate: 16_000, channels: 1)
         let micFile = try AVAudioFile(forWriting: result.microphone, settings: settings)
@@ -88,6 +91,8 @@ enum OfflineEchoAudio {
             pcmFormat: format, frameCapacity: AVAudioFrameCount(EchoCanceller.frameSize))!
         let canceller = try hasReferenceActivity ? cancellerFactory() : nil
         var pendingFrames: Int?
+        // Per-hop energies for the suppression measure: under 3 MB an hour.
+        var micEnergy: [Float] = [], farEnergy: [Float] = [], cleanedEnergy: [Float] = []
 
         func write(_ samples: [Float], count: Int, to file: AVAudioFile) throws {
             buffer.frameLength = AVAudioFrameCount(count)
@@ -135,12 +140,15 @@ enum OfflineEchoAudio {
                     try write(local, count: frames, to: micFile)
                     continue
                 }
+                micEnergy.append(EchoSuppression.energy(local.prefix(frames)))
+                farEnergy.append(EchoSuppression.energy(remote.prefix(frames)))
                 if let cleaned = try canceller.process(
                     microphone: local, reference: remote) {
                     guard let previousFrames = pendingFrames else {
                         throw ProcessingError.truncated
                     }
                     try write(cleaned, count: previousFrames, to: micFile)
+                    cleanedEnergy.append(EchoSuppression.energy(cleaned.prefix(previousFrames)))
                 }
                 pendingFrames = frames
             }
@@ -148,7 +156,10 @@ enum OfflineEchoAudio {
         if let canceller, let final = try canceller.finish() {
             guard let pendingFrames else { throw ProcessingError.truncated }
             try write(final, count: pendingFrames, to: micFile)
+            cleanedEnergy.append(EchoSuppression.energy(final.prefix(pendingFrames)))
         }
+        guard canceller != nil else { return nil }
+        return EchoSuppression(microphone: micEnergy, cleaned: cleanedEnergy, reference: farEnergy)
     }
 
     /// A bounded first pass retains the model-free path when the decoded
