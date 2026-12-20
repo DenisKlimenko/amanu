@@ -86,7 +86,7 @@ coming back as echo, a vacuum cleaner while we are on mute. `CL-long-call-two-pi
 is about sixteen minutes, long enough for Gemini to cut it in two, with speech
 running on through the half-minute where the cut falls.
 `C3b-echo-too-late-to-cancel` is C3 with its echo 1.3 s late, out of the echo
-canceller's reach, and a far end's line silent between its lines: `process` must see that the echo was left in and transcribe
+canceller's reach, and the far end's line silent when nobody there speaks: `process` must see that the echo was left in and transcribe
 the raw tracks (`fell_back_to_raw_audio` in meta.json). `CC-control` is the
 ordinary call.
 

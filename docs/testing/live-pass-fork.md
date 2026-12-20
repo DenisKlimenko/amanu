@@ -61,8 +61,9 @@ on the speakers `echo_heard` is true and `suppression_db` is below −5 (calls
 in December 2026 gave −5.6 to −17), with no `fell_back_to_raw_audio`; on the
 AirPods `echo_heard` is false. `transcribe.log` has one line saying the same.
 If it fell back, `suppression_db_by_minute` tells which: every minute near 0
-is LocalVQE losing the echo, which the fallback is for; most minutes well
-below −5 with a run of weak ones is a cancellation that worked for part of
-the call, worth looking at with the session's log. Catches the check
+is LocalVQE losing the echo, which the fallback is for; a run of minutes well
+below −5 and the rest near 0 (above −3, counted in `weak_minutes`) is a
+cancellation that worked for part of the call and lost the echo after, worth
+looking at with the session's log. Catches the check
 measuring nothing on real tracks, a working cancellation sent back to the
 raw tracks, and a headphones call taken for echo.
