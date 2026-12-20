@@ -191,6 +191,7 @@ def generate(out, names):
             "hash": sha(b"".join(f.name.encode() + sha(f.read_bytes()).encode() for f in files)),
             "seconds": json.loads((d / "meta.json").read_text())["duration_seconds"],
             "utterances": json.loads((d / "truth.json").read_text())["utterances"],
+            "echo_falls_back": json.loads((d / "truth.json").read_text()).get("echo_falls_back"),
         }
     return cases
 
@@ -216,7 +217,7 @@ def run_case(binary, case, parent):
     return code, (parent / "process.out").read_text(), session
 
 
-def judge_run(code, out, session):
+def judge_run(code, out, session, echo_falls_back=None):
     """(outcome or None, why) from what `amanu process` did, before scoring."""
     if code is None:
         return 13, f"stopped after {CASE_LIMIT // 60} minutes"
@@ -227,6 +228,16 @@ def judge_run(code, out, session):
     if not (session / "transcript.json").exists() or not states or states[-1][0] != "done":
         return 12, f"no transcript:\n{tail}"
     meta = json.loads((session / "meta.json").read_text())
+    # A case that says whether the echo check must send it back to the raw
+    # tracks fails when it did otherwise, or when cancellation never ran.
+    if echo_falls_back is not None:
+        aec = meta.get("audio_echo_cancellation") or {}
+        if "frames" not in aec:
+            return 12, f"echo cancellation did not run: {aec.get('skipped', 'off in the config')}"
+        if bool(aec.get("fell_back_to_raw_audio")) != echo_falls_back:
+            return 12, (f"echo check: fell back to the raw tracks {bool(aec.get('fell_back_to_raw_audio'))}, "
+                        f"expected {echo_falls_back} (suppression {aec.get('suppression_db')} dB, "
+                        f"echo {aec.get('echo_over_floor_db')} dB over the floor)")
     later = []
     # The state line `process` prints last is the binary's own verdict on
     # which steps are on: `pending` there is a step on that nobody tried.
@@ -367,7 +378,7 @@ def run(a, run_dir, work, result):
             started = time.time()
             code, out, session = run_case(binary, case, run_dir / (name + (f"-{n + 1}" if passes > 1 else "")))
             r: dict = {"seconds": round(time.time() - started)}
-            r["outcome"], r["why"] = judge_run(code, out, session)
+            r["outcome"], r["why"] = judge_run(code, out, session, case["echo_falls_back"])
             if r["outcome"] in (None, 14):
                 t = json.loads((session / "transcript.json").read_text())
                 r["scores"] = score(case["utterances"], t["segments"])

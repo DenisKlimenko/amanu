@@ -140,6 +140,7 @@ struct Case {
     var lineDb: Double? = nil            // steady noise on the far end's line
     var vacuum: (from: Double, db: Double)? = nil  // from this second (or, negative, this long after our last line) to the end
     var echo: (delayMs: Double, gainDb: Double)? = nil
+    var echoFallsBack: Bool? = nil       // whether `process` must transcribe the raw tracks (meta.json)
 }
 let voices = ["me": "Daniel (English (UK))", "A": "Samantha (English (US))",
               "B": "Karen", "C": "Rishi", "D": "Moira"]
@@ -239,6 +240,17 @@ func louder(_ c: Case, _ name: String, _ note: String, quietDb: Double) -> Case 
     v.vacuum = c.vacuum; v.echo = c.echo
     return v
 }
+/// C3 with the echo 1.3 s late, beyond the second or so LocalVQE's adaptive
+/// filter reaches, and a far end silent between its lines as Meet sends it:
+/// cancellation leaves the echo in, and `process` must notice and transcribe
+/// the raw tracks.
+func echoTooLate(_ c: Case) -> Case {
+    var v = Case(name: "C3b-echo-too-late-to-cancel",
+                 note: "C3 with the echo 1.3 s late, out of LocalVQE's reach: the raw tracks must be transcribed.",
+                 utts: c.utts)
+    v.echo = (1300, c.echo!.gainDb); v.echoFallsBack = true
+    return v
+}
 /// About sixteen minutes of an ordinary call on headphones: long enough for
 /// Gemini to cut it in two (fourteen-minute pieces, cut at the quietest moment
 /// of the half-minute before; `GeminiEngine`, `AudioSlicer`), with speech running
@@ -278,6 +290,7 @@ let LONG_LINES = 160
 let cases: [Case] = baseCases + [
     louder(baseCases[1], "C0b-far-end-9dB-over-hum", "C0 at ~9 dB over the −40 dBFS line hum instead of ~5.", quietDb: -31),
     louder(baseCases[2], "C1b-acks-9dB-over-hum", "C1 with the acks ~9 dB over the hum instead of ~5.", quietDb: -31),
+    echoTooLate(baseCases[3]),
     Case(name: "C4b-vacuum-tail-new-voices",
          note: "Like C4, but the vacuum covers only the last ~40% of the call, we are on mute through it, and the voices in it (C, D) speak only there, as labels that start afresh in a new piece of the transcription would.", utts: [
         Utt(who: "A", text: "Okay, let's get started. First item is the support backlog, which grew again this week."),
@@ -383,8 +396,9 @@ for c in cases where wanted.isEmpty || wanted.contains(c.name) {
     let truth: [[String: Any]] = placed.map { u, s, e, _ in
         ["who": u.who, "side": u.who == "me" ? "me" : "them", "start": s, "end": e, "text": u.text]
     }
-    try! JSONSerialization.data(withJSONObject: ["note": c.note, "utterances": truth],
-                                options: [.prettyPrinted, .sortedKeys])
+    var truthFile: [String: Any] = ["note": c.note, "utterances": truth]
+    if let f = c.echoFallsBack { truthFile["echo_falls_back"] = f }
+    try! JSONSerialization.data(withJSONObject: truthFile, options: [.prettyPrinted, .sortedKeys])
         .write(to: dir.appendingPathComponent("truth.json"))
     print("\(c.name): \(String(format: "%.1f", Double(n) / rate)) s, \(placed.count) utterances")
 }

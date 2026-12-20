@@ -37,19 +37,23 @@ struct EchoFallbackTests {
 
     /// A minute of call: the far end talks two seconds in four, the person at
     /// the Mac talks in every other gap, over a faint room floor. With `echo` the far
-    /// end also reaches the microphone 50 ms later at a third of its level.
-    private static func call(echo: Bool) -> (mic: [Float], system: [Float]) {
+    /// end also reaches the microphone `delay` samples later (50 ms unless
+    /// said) at a third of its level. `talk` and `pause` set the far end's
+    /// turns in seconds.
+    private static func call(
+        echo: Bool, delay: Int = 800, talk: Int = 2, pause: Int = 2
+    ) -> (mic: [Float], system: [Float]) {
         var seed: UInt32 = 1
         func noise() -> Float {
             seed = seed &* 1_664_525 &+ 1_013_904_223
             return Float(seed) / Float(UInt32.max) * 2 - 1
         }
-        let count = 60 * 16_000, delay = 800
+        let count = 60 * 16_000, cycle = (talk + pause) * 16_000
         var system = [Float](repeating: 0, count: count), mic = system
         for i in 0..<count {
-            let farTalks = i / 32_000 % 2 == 0
+            let farTalks = i % cycle < talk * 16_000
             system[i] = farTalks ? 0.1 * noise() : 0
-            let nearTalks = !farTalks && i / 64_000 % 2 == 0
+            let nearTalks = !farTalks && i / cycle % 2 == 0
             mic[i] = 0.0005 * noise() + (nearTalks ? 0.05 * noise() : 0)
             if echo, i >= delay { mic[i] += system[i - delay] / 3 }
         }
@@ -160,5 +164,44 @@ struct EchoFallbackTests {
         #expect(filter["mode"] as? String == "raw_audio")
         let log = try String(contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
         #expect(log.contains("echo cancellation left the echo in"))
+    }
+
+    // The real LocalVQE, through the same path a recording takes. Its
+    // adaptive filter spans about one second: echo 50 ms late it takes out,
+    // echo a second and a half late it cannot reach, and that call must go
+    // back to the raw tracks. A LocalVQE build that suppresses less, or a
+    // change in how a run is measured, fails one of the two.
+    @Test(
+        "LocalVQE takes out echo 50 ms late, and the cancelled tracks are kept",
+        .enabled(if: LocalVQEGate.runs)
+    )
+    func localVQEKeepsCancelledTracks() async throws {
+        let (dir, engine) = try await Self.transcribe(tracks: Self.call(echo: true)) { try EchoCanceller() }
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+
+        let echo = try Self.echoRecord(dir)
+        #expect(echo["echo_heard"] as? Bool == true)
+        #expect(try #require(echo["suppression_db"] as? Double) < EchoSuppression.failureThresholdDB - 5)
+        #expect(echo["fell_back_to_raw_audio"] == nil)
+        #expect(!Self.heardRaw(dir, engine))
+    }
+
+    @Test(
+        "Echo too late for LocalVQE to reach sends the raw tracks to be transcribed",
+        .enabled(if: LocalVQEGate.runs)
+    )
+    func localVQEOutOfReachFallsBack() async throws {
+        // The far end talks six seconds in nine, so that most of its turns
+        // carry their own echo 1.5 s late and its pauses still hold seconds
+        // of bare floor.
+        let tracks = Self.call(echo: true, delay: 24_000, talk: 6, pause: 3)
+        let (dir, engine) = try await Self.transcribe(tracks: tracks) { try EchoCanceller() }
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+
+        let echo = try Self.echoRecord(dir)
+        #expect(echo["echo_heard"] as? Bool == true)
+        #expect(try #require(echo["suppression_db"] as? Double) > EchoSuppression.failureThresholdDB)
+        #expect(echo["fell_back_to_raw_audio"] as? Bool == true)
+        #expect(Self.heardRaw(dir, engine))
     }
 }

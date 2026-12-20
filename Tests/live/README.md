@@ -48,7 +48,7 @@ SHA-256.
 `--max-audio-minutes` (or `AMANU_LIVE_MAX_AUDIO_MINUTES`) is required: only
 the person paying knows what a minute costs with their engine, so there is no
 default, and an agent that offers a run quotes its minutes and their price.
-The whole set is about 27 minutes of audio, `--reference` three times that.
+The whole set is about 28 minutes of audio, `--reference` three times that.
 Naming and the summary call their backends too, about twice a case. With
 Gemini through an AI Studio key a minute cost about a cent at the end of 2026.
 
@@ -84,7 +84,10 @@ Ten cases of about a minute each cover attribution: a quiet far end over a
 humming line, a listener who only acknowledges, the far end on laptop speakers
 coming back as echo, a vacuum cleaner while we are on mute. `CL-long-call-two-pieces`
 is about sixteen minutes, long enough for Gemini to cut it in two, with speech
-running on through the half-minute where the cut falls. `CC-control` is the
+running on through the half-minute where the cut falls.
+`C3b-echo-too-late-to-cancel` is C3 with its echo 1.3 s late, out of the echo
+canceller's reach: `process` must see that the echo was left in and transcribe
+the raw tracks (`fell_back_to_raw_audio` in meta.json). `CC-control` is the
 ordinary call.
 
 Utterances are found by their words, so their words have one spelling: no
@@ -114,7 +117,9 @@ punctuation:
 
 Segment times play no part. The step itself is also checked: `process` must
 exit 0 with a transcript, and the state line it prints last must not say
-`pending` or `failed` for the names or the summary.
+`pending` or `failed` for the names or the summary. Where a case says whether
+echo cancellation must fall back to the raw tracks, meta.json must say it did
+just that.
 
 **The reference** is, for each case, the median of each count over three
 passes of one build, with their spread as the tolerance — never less than one

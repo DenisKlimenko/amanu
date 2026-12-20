@@ -52,3 +52,12 @@ detector (`corespeechd`) counted as a call.
 recording ends. The menu bar marks it as not transcribed; turn the network on
 and it is transcribed within a few minutes without being asked. Catches
 recordings left untranscribed until the next launch.
+
+**F9 — The echo check on a real call.** Take a call of a few minutes on the
+built-in speakers, with the far end talking, and another on AirPods. In each
+session's `meta.json`, `audio_echo_cancellation` carries `suppression_db`:
+on the speakers `echo_heard` is true and `suppression_db` is below −5 (calls
+in December 2026 gave −6 to −17), with no `fell_back_to_raw_audio`; on the
+AirPods `echo_heard` is false. `transcribe.log` has one line saying the same.
+Catches the check measuring nothing on real tracks, a working cancellation
+sent back to the raw tracks, and a headphones call taken for echo.
