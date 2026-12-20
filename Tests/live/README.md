@@ -86,7 +86,7 @@ coming back as echo, a vacuum cleaner while we are on mute. `CL-long-call-two-pi
 is about sixteen minutes, long enough for Gemini to cut it in two, with speech
 running on through the half-minute where the cut falls.
 `C3b-echo-too-late-to-cancel` is C3 with its echo 1.3 s late, out of the echo
-canceller's reach: `process` must see that the echo was left in and transcribe
+canceller's reach, and a far end's line silent between its lines: `process` must see that the echo was left in and transcribe
 the raw tracks (`fell_back_to_raw_audio` in meta.json). `CC-control` is the
 ordinary call.
 
@@ -146,7 +146,7 @@ scoring cannot quietly pass from then on.
 |---|---|---|
 | 17 | could not run | no ceiling or over it, `on_stop`, uncommitted changes, a failed build, a missing voice, the lock, three hours of waiting |
 | 13 | timed out | a case hit twenty minutes; from outside, a service that never answers looks the same as a hang |
-| 12 | failed | `process` exited non-zero, no transcript, or names or the summary `failed` or `pending`. A transcription the service refused is a failure too: from outside, a request we broke is refused just like a missing key |
+| 12 | failed | `process` exited non-zero, no transcript, echo cancellation that did not run or fell back other than the case says (C3b fails for good with `offline_echo_cancellation` off), or names or the summary `failed` or `pending`. A transcription the service refused is a failure too: from outside, a request we broke is refused just like a missing key |
 | 11 | worse | over the reference's tolerance, in a case or summed |
 | 14 | inconclusive | the transcript is fine, but names or the summary were `deferred`, or failed on a lapsed CLI sign-in |
 | 15 | not comparable | the build's config, tests, tracks, engine or model differ from the reference's: take this as the new one? |

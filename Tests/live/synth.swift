@@ -141,6 +141,7 @@ struct Case {
     var vacuum: (from: Double, db: Double)? = nil  // from this second (or, negative, this long after our last line) to the end
     var echo: (delayMs: Double, gainDb: Double)? = nil
     var echoFallsBack: Bool? = nil       // whether `process` must transcribe the raw tracks (meta.json)
+    var lead = 1.0                       // seconds of both tracks' floor before the first line
 }
 let voices = ["me": "Daniel (English (UK))", "A": "Samantha (English (US))",
               "B": "Karen", "C": "Rishi", "D": "Moira"]
@@ -241,14 +242,18 @@ func louder(_ c: Case, _ name: String, _ note: String, quietDb: Double) -> Case 
     return v
 }
 /// C3 with the echo 1.3 s late, beyond the second or so LocalVQE's adaptive
-/// filter reaches, and a far end silent between its lines as Meet sends it:
-/// cancellation leaves the echo in, and `process` must notice and transcribe
-/// the raw tracks.
+/// filter reaches: cancellation leaves the echo in, and `process` must notice
+/// and transcribe the raw tracks. Unlike C3 the far end's line is silent
+/// between its lines (−75 dBFS, as Meet sends it), since the microphone's
+/// floor is measured where the far end is silent and C3's −60 dBFS line
+/// never is. With the echo this late most of those silences carry its tail,
+/// so the call opens on six seconds of floor alone: without them the bare
+/// floor is under a quarter of them, close to the fifth the measure takes.
 func echoTooLate(_ c: Case) -> Case {
     var v = Case(name: "C3b-echo-too-late-to-cancel",
                  note: "C3 with the echo 1.3 s late, out of LocalVQE's reach: the raw tracks must be transcribed.",
                  utts: c.utts)
-    v.echo = (1300, c.echo!.gainDb); v.echoFallsBack = true
+    v.echo = (1300, c.echo!.gainDb); v.echoFallsBack = true; v.lead = 6
     return v
 }
 /// About sixteen minutes of an ordinary call on headphones: long enough for
@@ -345,7 +350,7 @@ if let unknown = wanted.subtracting(cases.map(\.name)).first {
 for c in cases where wanted.isEmpty || wanted.contains(c.name) {
     var g = RNG(s: UInt64(c.name.utf8.reduce(7) { $0 &* 31 &+ UInt64($1) }))
     var placed: [(Utt, Double, Double, [Float])] = []
-    var t = 1.0
+    var t = c.lead
     for u in c.utts {
         let speech = scaled(tts(voices[u.who]!, u.text), toDb: u.db ?? (u.who == "me" ? -26 : -24))
         let start = t + u.gap

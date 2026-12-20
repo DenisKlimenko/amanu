@@ -170,7 +170,8 @@ struct EchoFallbackTests {
     // adaptive filter spans about one second: echo 50 ms late it takes out,
     // echo a second and a half late it cannot reach, and that call must go
     // back to the raw tracks. A LocalVQE build that suppresses less, or a
-    // change in how a run is measured, fails one of the two.
+    // change in how a run is measured, fails one of the two; so does one
+    // that reaches further back, which is no regression: move the delay.
     @Test(
         "LocalVQE takes out echo 50 ms late, and the cancelled tracks are kept",
         .enabled(if: LocalVQEGate.runs)

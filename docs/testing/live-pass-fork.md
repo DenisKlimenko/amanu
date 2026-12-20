@@ -54,10 +54,15 @@ and it is transcribed within a few minutes without being asked. Catches
 recordings left untranscribed until the next launch.
 
 **F9 — The echo check on a real call.** Take a call of a few minutes on the
-built-in speakers, with the far end talking, and another on AirPods. In each
+built-in speakers at an ordinary volume, with the far end talking, and another
+on AirPods. In each
 session's `meta.json`, `audio_echo_cancellation` carries `suppression_db`:
 on the speakers `echo_heard` is true and `suppression_db` is below −5 (calls
-in December 2026 gave −6 to −17), with no `fell_back_to_raw_audio`; on the
+in December 2026 gave −5.6 to −17), with no `fell_back_to_raw_audio`; on the
 AirPods `echo_heard` is false. `transcribe.log` has one line saying the same.
-Catches the check measuring nothing on real tracks, a working cancellation
-sent back to the raw tracks, and a headphones call taken for echo.
+If it fell back, `suppression_db_by_minute` tells which: every minute near 0
+is LocalVQE losing the echo, which the fallback is for; most minutes well
+below −5 with a run of weak ones is a cancellation that worked for part of
+the call, worth looking at with the session's log. Catches the check
+measuring nothing on real tracks, a working cancellation sent back to the
+raw tracks, and a headphones call taken for echo.
