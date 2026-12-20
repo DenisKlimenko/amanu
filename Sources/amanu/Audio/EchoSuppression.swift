@@ -10,8 +10,8 @@ import Foundation
 /// quieter half of such hops in that minute — the far end talking and the
 /// person at the Mac silent, so what the microphone holds is mostly echo.
 /// It is an approximation, with no clean recording of the near voice to
-/// compare with, but it separates the failure (0…−4 dB) from the working
-/// canceller (−7…−16 dB) on the recordings it was tuned on.
+/// compare with, but on the 54 speaker calls it was tuned on it separates
+/// a failed run (−1…−3 dB) from a working one (−6…−17 dB).
 ///
 /// About 0 dB means nothing on a call with no echo to remove (headphones, a
 /// far end too quiet to reach the microphone), so the measure also says
@@ -21,18 +21,22 @@ struct EchoSuppression: Sendable, Equatable {
     /// The median minute of `minutesDB`, or nil when the far end never played
     /// long enough to judge.
     let wholeCallDB: Double?
-    /// The same, minute by minute; nil for a minute without enough playback.
+    /// Cancelled over original energy on the echo hops, minute by minute, in
+    /// dB; nil for a minute without enough playback.
     let minutesDB: [Double?]
-    /// The microphone on echo hops over its floor while the far end is
-    /// silent, in dB, or nil when either is missing.
+    /// The median minute's mean microphone energy on echo hops over the
+    /// microphone's floor while the far end is silent, in dB, or nil when
+    /// either is missing.
     let echoOverFloorDB: Double?
 
     /// Below this the microphone holds nothing the far end put there. Calls
-    /// with echo measured +15…+37 dB, calls without −6…+1 dB.
+    /// with echo measured +14…+36 dB, calls without (or with echo in only a
+    /// few minutes) −14…+2 dB.
     static let echoThresholdDB = 10.0
     /// Above this the cancellation did not work. Working calls measured
-    /// −7…−16 dB over the whole call, the failures it is here to catch −1.5
-    /// and −3.6 dB.
+    /// −5.6…−17 dB in their median minute, runs that lost the echo for the
+    /// whole call −1.2 and −3.2 dB. A call whose delay drifted to 800 ms and
+    /// lost half its minutes sat right on the line (−5.0).
     static let failureThresholdDB = -5.0
     /// A minute whose suppression is above this counts as weak in the log.
     static let weakMinuteDB = -3.0
