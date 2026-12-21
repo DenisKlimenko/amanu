@@ -156,7 +156,7 @@ let baseCases: [Case] = [
         Utt(who: "B", text: "Friday works for me. I will tell the support team so they can warn the customers involved."),
         Utt(who: "A", text: "Great, Friday it is. Let's move on to hiring."),
         Utt(who: "me", text: "We have the final interviews next week, both for the platform role."),
-    ]),
+    ], echoFallsBack: false),
     Case(name: "C0-quiet-far-end-on-humming-line",
          note: "Far end ~5 dB over a steady −40 dBFS line hum; headphones, quiet room.", utts: [
         Utt(who: "me", text: "Hi, can you hear me? I wanted to go through the budget numbers before the review."),
@@ -217,7 +217,7 @@ let baseCases: [Case] = [
         Utt(who: "A", text: "So realistically we finish in January."),
         Utt(who: "B", text: "Yes, mid January if nothing else slips."),
         Utt(who: "A", text: "Okay, thanks everyone. Let's stop here and pick the rest up on Thursday."),
-    ], vacuum: (from: -1.0, db: -39)),
+    ], vacuum: (from: -1.0, db: -39), echoFallsBack: false),
     Case(name: "C7-we-talk-most-far-end-on-humming-line",
          note: "We talk ~75% on headphones; far end mostly listens over a −40 dBFS line hum and answers briefly at normal level.", utts: [
         Utt(who: "me", text: "Let me give you the background first. We have been running the pricing experiment in several markets since October, and the results are now stable enough to discuss."),
