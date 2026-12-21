@@ -226,6 +226,127 @@ struct SpeakerAttributionTests {
                 mic: noisy, micOffset: 0, system: speech, systemOffset: 0) == ["them"])
     }
 
+    /// The same shape in a loud room, where the absolute floor no longer
+    /// helps: a vacuum cleaner held the mic of 2026.10.05-0905 at −39 dBFS for
+    /// six minutes, and every far-end voice of those minutes came out as "me".
+    @Test("A steady noise louder than the speech floor does not take the far end's voices")
+    func loudSteadyNoiseLosesToSpeech() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-noise-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let noisy = dir.appendingPathComponent("mic.caf")
+        let speech = dir.appendingPathComponent("system.caf")
+        // About −37 dBFS from start to end, well over the absolute floor.
+        try Self.writeTrack(to: noisy, seconds: 10, bursts: [(0, 10)], gain: 0.02)
+        // Two far-end utterances, each with the pauses around it.
+        try Self.writeTrack(to: speech, seconds: 10, bursts: [(1, 3), (5, 7)], gain: 0.5)
+
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: [Self.seg(0.5, 3.5, "A"), Self.seg(4.5, 7.5, "B")],
+                mic: noisy, micOffset: 0, system: speech, systemOffset: 0)
+                == ["them A", "them B"])
+    }
+
+    /// The far end has a room too, its line, and a line can hum as steadily
+    /// as a vacuum. Read over that room, a far end speaking 5 dB over a line
+    /// at −40 dBFS held nothing, and every word of it came to us; so did it in
+    /// a synthetic call of 11 December 2026, spoken by `say`, through Gemini.
+    @Test("A quiet far end on a humming line is not taken for us")
+    func quietFarEndOnHummingLineStaysTheFarEnd() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-line-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let us = [(0.5, 2.5), (6.5, 8.5), (12.5, 14.5), (18.5, 19.5)]
+        let farEnd = [(3.0, 6.0), (9.0, 12.0), (15.0, 18.0)]
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        // A quiet room on the mic, and us in it.
+        try Self.writeTrack(to: mic, seconds: 20, sources: [([(0, 20)], 0.001), (us, 0.03)])
+        // The line at about −40 dBFS from start to end, the far end 5 dB over it.
+        try Self.writeTrack(
+            to: system, seconds: 20, sources: [([(0, 20)], 0.014), (farEnd, 0.012)])
+
+        let segments = (farEnd.map { ($0, "A") } + us.map { ($0, "B") })
+            .sorted { $0.0.0 < $1.0.0 }
+            .map { Self.seg($0.0.0 + 0.05, $0.0.1 - 0.05, $0.1) }
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: segments, mic: mic, micOffset: 0, system: system, systemOffset: 0)
+                == segments.map { $0.speaker == "A" ? "them" : "me" })
+    }
+
+    /// Typing reads the far end over its room in the first pass, so the
+    /// utterance it falls in comes to us; the vote and the one-track rule read
+    /// the far end's track as recorded, keep the voice where it was and bring
+    /// that utterance back with it.
+    @Test("Typing through a quiet far end's utterance on a humming line does not take its voice")
+    func typingOverQuietFarEndKeepsItsVoice() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-keys-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let us = [(0.5, 2.5), (6.5, 8.5), (12.5, 14.5), (18.5, 19.5)]
+        let farEnd = [(3.0, 6.0), (9.0, 12.0), (15.0, 18.0)]
+        // Keys through the second of the far end's three utterances.
+        let keys = stride(from: 9.2, to: 11.8, by: 0.15).map { ($0, $0 + 0.1) }
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(
+            to: mic, seconds: 20, sources: [([(0, 20)], 0.001), (us, 0.03), (keys, 0.03)])
+        try Self.writeTrack(
+            to: system, seconds: 20, sources: [([(0, 20)], 0.014), (farEnd, 0.012)])
+
+        let segments = (farEnd.map { ($0, "A") } + us.map { ($0, "B") })
+            .sorted { $0.0.0 < $1.0.0 }
+            .map { Self.seg($0.0.0 + 0.05, $0.0.1 - 0.05, $0.1) }
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: segments, mic: mic, micOffset: 0, system: system, systemOffset: 0)
+                == segments.map { $0.speaker == "A" ? "them" : "me" })
+    }
+
+    /// The other side of the same line: we present on headphones while the
+    /// far end listens over it and says five short things, a twentieth of the
+    /// call, so its 90th percentile is the hum. Read at the absolute floor,
+    /// the hum normalizes to about 1 and outweighs us under every utterance
+    /// of ours, which all went to the far end, in the synthetic call of 11
+    /// December 2026 as here.
+    @Test("Our voice over a far end's humming line is not taken for theirs")
+    func ourVoiceOverHummingLineStaysOurs() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-line-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let us = (0..<5).map { (1 + 11.5 * Double($0), 10 + 11.5 * Double($0)) }
+        // Syllables, so our loud-speech level is our voice at its loudest.
+        let syllables = us.flatMap { turn in
+            stride(from: turn.0, to: turn.1, by: 0.3).map { ($0, $0 + 0.1) }
+        }
+        let farEnd = us.map { ($0.1 + 0.2, $0.1 + 0.8) }
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(
+            to: mic, seconds: 60,
+            sources: [([(0, 60)], 0.001), (us, 0.03), (syllables, 0.03)])
+        try Self.writeTrack(
+            to: system, seconds: 60, sources: [([(0, 60)], 0.014), (farEnd, 0.1)])
+
+        let segments = (farEnd.map { ($0, "A") } + us.map { ($0, "B") })
+            .sorted { $0.0.0 < $1.0.0 }
+            .map { Self.seg($0.0.0 + 0.05, $0.0.1 - 0.05, $0.1) }
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: segments, mic: mic, micOffset: 0, system: system, systemOffset: 0)
+                == segments.map { $0.speaker == "A" ? "them" : "me" })
+    }
+
     @Test("A missing track refuses to attribute rather than guessing")
     func missingTrackRefuses() throws {
         let f = try Fixture()
