@@ -52,12 +52,15 @@ LocalVQE also fails silently: an echo delay beyond its filter window leaves the
 echo in, and the output is still a well-formed track. Amanu therefore measures
 each run. On the hops where the reference plays and the microphone is in the
 quieter half of such hops in that minute, it compares microphone energy before
-and after cancellation, per minute and for the median minute of the call; it
-also measures how far the microphone on those hops in the median minute sits
-above its own floor while the reference is silent, which says whether there was
-echo at all. Every minute counts once, so one minute of talking over the far
-end cannot outweigh the rest. Both go into meta.json
-under `audio_echo_cancellation` and one line into the session log. When there
+and after cancellation, per minute and for the median minute of the call.
+Every minute counts once, so one minute of talking over the far end cannot
+outweigh the rest. It also measures, half a minute at a time, how far the
+quieter half of the hops where the reference plays sits above the microphone's
+floor while the reference is silent, for the median half minute, which says
+whether there was echo at all. A vacuum or a fan that starts partway through a
+headphones call raises the floor along with the microphone and is not taken
+for echo; noise that comes and goes within half a minute still can be. Both go
+into meta.json under `audio_echo_cancellation` and one line into the session log. When there
 was echo (at least 10 dB above the floor) and the median minute lost less
 than 5 dB of it, the cleaned copy is discarded and the original tracks are
 transcribed, with the raw-audio text filter (`fell_back_to_raw_audio`).

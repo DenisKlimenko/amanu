@@ -247,8 +247,8 @@ func louder(_ c: Case, _ name: String, _ note: String, quietDb: Double) -> Case 
 /// between its lines (−75 dBFS, as Meet sends it), since the microphone's
 /// floor is measured where the far end is silent and C3's −60 dBFS line
 /// never is. With the echo this late most of those silences carry its tail,
-/// so the call opens on six seconds of floor alone: without them the bare
-/// floor is under a quarter of them, close to the fifth the measure takes.
+/// so the call opens on six seconds of floor alone, which gives the first
+/// half minute bare floor well beyond the tenth part the measure takes.
 func echoTooLate(_ c: Case) -> Case {
     var v = Case(name: "C3b-echo-too-late-to-cancel",
                  note: "C3 with the echo 1.3 s late, out of LocalVQE's reach: the raw tracks must be transcribed.",
@@ -316,7 +316,7 @@ let cases: [Case] = baseCases + [
         Utt(who: "D", text: "Good. And the old dashboards, do we switch them off at the same time?"),
         Utt(who: "C", text: "No, we keep them read only for one more month, so people can compare the numbers."),
         Utt(who: "D", text: "Okay, thanks. Let's stop here and pick the rest up on Thursday."),
-    ], vacuum: (from: -1.0, db: -39)),
+    ], vacuum: (from: -1.0, db: -39), echoFallsBack: false),
     Case(name: "C4c-vacuum-tail-we-barely-speak",
          note: "Like C4b, but we say one short thing all call (<10% of the mic), go on mute, and a vacuum covers the last ~40%; the voices in it (C, D) speak only there.", utts: [
         Utt(who: "A", text: "Okay, let's get started. First item is the support backlog, which grew again this week."),
@@ -337,7 +337,7 @@ let cases: [Case] = baseCases + [
         Utt(who: "D", text: "Good. And the old dashboards, do we switch them off at the same time?"),
         Utt(who: "C", text: "No, we keep them read only for one more month, so people can compare the numbers."),
         Utt(who: "D", text: "Okay, thanks. Let's stop here and pick the rest up on Thursday."),
-    ], vacuum: (from: -1.0, db: -39)),
+    ], vacuum: (from: -1.0, db: -39), echoFallsBack: false),
     longCall(),
 ]
 

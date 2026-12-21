@@ -43,6 +43,17 @@ struct EchoSuppressionTests {
         #expect(!call.measured.echoHeard)
     }
 
+    @Test("Noise that starts mid-call on a headphones call is not echo")
+    func noiseStartingMidCallIsNotEcho() {
+        var call = Call()
+        for _ in 0..<5 { add(.noEcho, to: &call) }
+        // A vacuum at −39 dBFS for the last six minutes, on the microphone
+        // whether the far end plays or not, and left in by the canceller.
+        for _ in 0..<6 { add(.noEcho, to: &call, floor: 1.26e-4) }
+        #expect(!call.measured.echoHeard)
+        #expect(!call.measured.failed)
+    }
+
     @Test("A microphone that is exact zeros between words has no floor to hear echo over")
     func digitalSilenceIsNotAFloor() {
         var call = Call()
