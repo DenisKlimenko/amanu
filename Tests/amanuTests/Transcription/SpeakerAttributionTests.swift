@@ -705,6 +705,35 @@ struct SpeakerAttributionTests {
                 == ["me", "them", "me", "them", "me", "them"])
     }
 
+    /// We ask, click, and the far end answers at length, under our voice
+    /// (as in 2026.10.07-1501). An answer that starts in the mute's first
+    /// moments but runs past `lastWord` is no last word of ours. The bound is
+    /// held from both sides: the line that ends just inside it stays ours.
+    @Test("A long answer begun in a mute's first moments under our voice is the far end's")
+    func longAnswerBegunAsWeMuted() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(to: mic, seconds: 19, bursts: [(0.5, 4.6), (14, 16)], gain: 0.08)
+        try Self.writeTrack(to: system, seconds: 19, bursts: [(5.0, 13), (16.5, 18.5)], gain: 0.1)
+
+        // Muted from 4.85 s, so a last word ends by 7.85.
+        for (end, side) in [(12.9, "them"), (8.0, "them"), (7.7, "me")] {
+            #expect(
+                SpeakerAttribution.resolve(
+                    segments: [
+                        Self.seg(0.6, 4.5, "A"), Self.seg(5.15, end, "A"),
+                        Self.seg(14.1, 15.9, "A"), Self.seg(16.6, 18.4, "B"),
+                    ],
+                    mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [4.85..<13.5])
+                    == ["me", side, "me", "them"], "ending at \(end)")
+        }
+    }
+
     /// We ask, click, and a third person answers in two words: their only
     /// line, so nothing else settles their voice. The engine heard somebody
     /// other than us, who spoke before them, and following the last speaker

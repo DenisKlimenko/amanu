@@ -89,11 +89,18 @@ enum SpeakerAttribution {
     /// second out — and would go to the far end. One that starts sooner
     /// goes where its voice went: the tracks cannot tell, as the mix held
     /// no mic there, and the far end answering over our "ok" would take it.
-    /// The price is the far end under our voice in a mute's first moments,
-    /// which comes to us. Chosen in December 2026 to match
+    /// The price is a short line of the far end's under our voice in a mute's
+    /// first moments, which comes to us. Chosen in December 2026 to match
     /// `MeetSpeakers.unmuting`, unmeasured on real calls, and due to be
     /// weighed against them.
     static let muting: TimeInterval = 1.5
+
+    /// How far into a mute our last word before it can still end. One that
+    /// starts within `muting` and runs on past this is no last word but the
+    /// far end answering at once, which the engine can file under our voice
+    /// (2026.10.07-1501), and left to its voice a whole answer of theirs
+    /// would come to us. As much a guess as `muting`, and twice it.
+    static let lastWord: TimeInterval = 2 * muting
 
     private enum Side {
         case me, them
@@ -167,15 +174,17 @@ enum SpeakerAttribution {
         //
         // An utterance wholly inside a mute is the far end's, however the
         // tracks read: the mix carried nothing else there. Unless it starts in
-        // the mute's first `muting`, where it may be our last word timed late,
-        // and is left to its voice.
-        let inside = segments.map { segment in
-            micMuted.contains { $0.lowerBound + muting <= segment.start && segment.end <= $0.upperBound }
-        }
+        // the mute's first `muting` and ends by `lastWord`, where it may be our
+        // last word timed late, and is left to its voice.
         let early = segments.map { segment in
             micMuted.contains {
                 $0.lowerBound <= segment.start && segment.start < $0.lowerBound + muting
-                    && segment.end <= $0.upperBound
+                    && segment.end <= min($0.upperBound, $0.lowerBound + lastWord)
+            }
+        }
+        let inside = segments.indices.map { index in
+            !early[index] && micMuted.contains {
+                $0.lowerBound <= segments[index].start && segments[index].end <= $0.upperBound
             }
         }
         var sides: [Side?] = segments.indices.map { index in
