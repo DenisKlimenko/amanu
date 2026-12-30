@@ -182,9 +182,9 @@ struct EchoFallbackTests {
         }
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // The far end talks at 1–3, 5–7, 9–11, 13–15 and 17–19 s, we at 3–5,
-        // 11–13 and 19–21, both tracks a second into the session. Muted from 8
-        // to 16.5 s: left out to 15.
+        // The far end talks two seconds in four from 1 s, we at 3–5, 11–13,
+        // 19–21 and 27–29 s, both tracks a second into the session. Left out
+        // from 10.9 to 13.1 s, no more than one turn of ours, and from 24 to 31.
         let tracks = Self.call(echo: true)
         let mic = dir.appendingPathComponent("mic.caf"), system = dir.appendingPathComponent("system.caf")
         try TestAudio.write(to: mic, sampleRate: 16_000, samples: [tracks.mic])
@@ -193,9 +193,11 @@ struct EchoFallbackTests {
         try JSONSerialization.data(withJSONObject: ["origin_ms": o])
             .write(to: dir.appendingPathComponent("meta.json"))
         try """
-        {"t":\(o + 8000),"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
-        {"t":\(o + 12000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
-        {"t":\(o + 16500),"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":\(o + 10900),"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":\(o + 14600),"meeting":"aaa","tab":"1","speaking":[]}
+        {"t":\(o + 24000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 28000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 32500),"meeting":"aaa","tab":"1","speaking":[]}
         """.write(to: timeline.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
 
         var audio = dir
@@ -207,7 +209,7 @@ struct EchoFallbackTests {
         let offset = cancelled ? 0 : 1000
         // The far end's answer inside the mute comes back under our voice.
         let engine = FakeEngine("gemini", input: .mixed, answer: { _, _ in
-            [(3.1, 4.9, "A"), (5.1, 6.9, "B"), (13.1, 14.9, "A"), (17.1, 18.9, "B"), (19.1, 20.9, "A")]
+            [(3.1, 4.9, "A"), (5.1, 6.9, "B"), (17.1, 18.9, "B"), (19.1, 20.9, "A"), (29.1, 30.9, "A")]
                 .map { TranscriptSegment(start: $0.0, end: $0.1, text: "words", speaker: $0.2) }
         })
         let segments = try await TranscriptionInputs(
@@ -222,10 +224,11 @@ struct EchoFallbackTests {
         let mix = try #require(engine.counts.heard.first)
         #expect(mix.deletingLastPathComponent().lastPathComponent == audio.lastPathComponent)
         #expect(try MeetSpeakersTests.peak(of: mix, from: 3.2, to: 4.8) > 0.01)
-        #expect(try MeetSpeakersTests.peak(of: mix, from: 9.2, to: 10.8) > 0.05)
-        #expect(try MeetSpeakersTests.peak(of: mix, from: 11.2, to: 12.8) < 0.003)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 13.2, to: 14.8) > 0.05)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 11.1, to: 12.9) < 0.003)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 27.2, to: 28.8) < 0.003)
         #expect(try MeetSpeakersTests.peak(of: mix, from: 19.2, to: 20.8) > 0.01)
-        #expect(segments.map(\.speaker) == ["me", "them", "them", "them", "me"])
+        #expect(segments.map(\.speaker) == ["me", "them", "them", "me", "them"])
     }
 
     // The real LocalVQE, through the same path a recording takes. Its
