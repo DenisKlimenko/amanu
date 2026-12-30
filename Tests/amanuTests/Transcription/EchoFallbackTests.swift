@@ -166,6 +166,68 @@ struct EchoFallbackTests {
         #expect(log.contains("echo cancellation left the echo in"))
     }
 
+    /// The echo is taken out, and judged, over the microphone as recorded; the
+    /// mute is left out of the mix made afterwards, so it moves neither. The
+    /// cancelled copies start at the session's origin whatever offset the
+    /// tracks had, and the raw ones a failed run goes back to keep theirs: the
+    /// mute has to land on the same moments of both.
+    @Test("A Meet mute is left out of the mix of the cancelled tracks and of the raw ones alike", arguments: [true, false])
+    func muteOnCancelledAndRawTracks(cancelled: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-mute-aec-\(UUID().uuidString)", isDirectory: true)
+        let dir = root.appendingPathComponent("session", isDirectory: true)
+        let timeline = root.appendingPathComponent("meet", isDirectory: true)
+        for url in [dir, timeline] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // The far end talks at 1–3, 5–7, 9–11, 13–15 and 17–19 s, we at 3–5,
+        // 11–13 and 19–21, both tracks a second into the session. Muted from 8
+        // to 16.5 s: left out to 15.
+        let tracks = Self.call(echo: true)
+        let mic = dir.appendingPathComponent("mic.caf"), system = dir.appendingPathComponent("system.caf")
+        try TestAudio.write(to: mic, sampleRate: 16_000, samples: [tracks.mic])
+        try TestAudio.write(to: system, sampleRate: 16_000, samples: [tracks.system])
+        let o = MeetSpeakersTests.origin
+        try JSONSerialization.data(withJSONObject: ["origin_ms": o])
+            .write(to: dir.appendingPathComponent("meta.json"))
+        try """
+        {"t":\(o + 8000),"meeting":"aaa","tab":"1","speaking":[{"id":"a","name":"Ann"}],"muted":true}
+        {"t":\(o + 12000),"meeting":"aaa","tab":"1","speaking":[],"muted":true}
+        {"t":\(o + 16500),"meeting":"aaa","tab":"1","speaking":[]}
+        """.write(to: timeline.appendingPathComponent("\(o).jsonl"), atomically: true, encoding: .utf8)
+
+        var audio = dir
+        if cancelled {
+            audio = try OfflineEchoAudio.prepare(
+                microphone: .init(url: mic, offsetMs: 1000), system: .init(url: system, offsetMs: 1000), in: dir,
+                cancellerFactory: { try EchoCanceller(backend: Scales(0.5)) }).directory
+        }
+        let offset = cancelled ? 0 : 1000
+        // The far end's answer inside the mute comes back under our voice.
+        let engine = FakeEngine("gemini", input: .mixed, answer: { _, _ in
+            [(3.1, 4.9, "A"), (5.1, 6.9, "B"), (13.1, 14.9, "A"), (17.1, 18.9, "B"), (19.1, 20.9, "A")]
+                .map { TranscriptSegment(start: $0.0, end: $0.1, text: "words", speaker: $0.2) }
+        })
+        let segments = try await TranscriptionInputs(
+            session: dir, audio: audio,
+            meta: SessionMeta(tracks: [
+                .init(file: "mic.caf", speaker: "me", offsetMs: offset, channel: nil),
+                .init(file: "system.caf", speaker: "them", offsetMs: offset, channel: nil),
+            ], title: nil, attendees: [], app: nil),
+            engine: engine, timeline: timeline
+        ).mixed()
+
+        let mix = try #require(engine.counts.heard.first)
+        #expect(mix.deletingLastPathComponent().lastPathComponent == audio.lastPathComponent)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 3.2, to: 4.8) > 0.01)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 9.2, to: 10.8) > 0.05)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 11.2, to: 12.8) < 0.003)
+        #expect(try MeetSpeakersTests.peak(of: mix, from: 19.2, to: 20.8) > 0.01)
+        #expect(segments.map(\.speaker) == ["me", "them", "them", "them", "me"])
+    }
+
     // The real LocalVQE, through the same path a recording takes. Its
     // adaptive filter spans about one second: echo 50 ms late it takes out,
     // echo a second and a half late it cannot reach, and that call must go

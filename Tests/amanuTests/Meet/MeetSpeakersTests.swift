@@ -10,7 +10,7 @@ import Testing
 /// flickers during someone else's sentence, a reply too short for Meet to
 /// notice, and a far end the timeline never saw.
 struct MeetSpeakersTests {
-    private static let origin = 1_790_000_000_000
+    static let origin = 1_790_000_000_000
 
     private static func seg(_ speaker: String, _ start: Double, _ end: Double) -> Transcript.Segment {
         Transcript.Segment(
@@ -271,6 +271,17 @@ struct MeetSpeakersTests {
         {"t":9000,"meeting":"aaa","tab":"1","speaking":[]}
         """), between: 0, and: 20_000)
             == [1000..<2000, 3000..<5000, 6000..<9000, 1500..<2000, 3000..<5000, 6000..<9000])
+        // We talk in the first tab, which is never muted, while the second sits
+        // muted: no mute at all, in the first's quiet moments either.
+        #expect(MeetSpeakers.muted(from: Self.events("""
+        {"t":1000,"meeting":"aaa","tab":"main","speaking":[{"id":"a","name":"Ann"}]}
+        {"t":1500,"meeting":"aaa","tab":"second","speaking":[],"muted":true}
+        {"t":4000,"meeting":"aaa","tab":"main","speaking":[]}
+        {"t":5500,"meeting":"aaa","tab":"second","speaking":[],"muted":true}
+        {"t":8000,"meeting":"aaa","tab":"main","speaking":[{"id":"a","name":"Ann"}]}
+        {"t":9500,"meeting":"aaa","tab":"second","speaking":[],"muted":true}
+        {"t":12000,"meeting":"aaa","tab":"main","speaking":[]}
+        """), between: 0, and: 14_000) == [])
     }
 
     /// The page Meet shows before joining reports its call every few seconds,
@@ -373,7 +384,7 @@ struct MeetSpeakersTests {
     }
 
     /// The loudest sample of a mono or stereo file between two moments.
-    private static func peak(of url: URL, from start: Double, to end: Double) throws -> Float {
+    static func peak(of url: URL, from start: Double, to end: Double) throws -> Float {
         let file = try AVAudioFile(forReading: url)
         let buffer = AVAudioPCMBuffer(
             pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
