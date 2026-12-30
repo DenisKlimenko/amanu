@@ -265,12 +265,19 @@ enum SpeakerAttribution {
         // the above — have nothing to be settled with, so they keep their own
         // reading — or, where neither track could have carried it, the side
         // that spoke last. That is a dropout, not a new speaker.
+        //
+        // One left to its voice in a mute's first moments, whose voice
+        // settled nowhere else, is the far end's. It is no dropout: the engine
+        // heard a voice there, and not the one of ours that spoke before it.
+        // Our own last word is lost to them only where it was all we said in
+        // that piece of the call.
         var previous: Side = .them
         for i in sides.indices {
             if let label = voices[i], let side = settled[label] {
                 sides[i] = side
                 previous = side
-            } else if let side = sides[i] {
+            } else if let side = sides[i] ?? (early[i] ? .them : nil) {
+                sides[i] = side
                 previous = side
             } else {
                 sides[i] = previous

@@ -705,6 +705,32 @@ struct SpeakerAttributionTests {
                 == ["me", "them", "me", "them", "me", "them"])
     }
 
+    /// We ask, click, and a third person answers in two words: their only
+    /// line, so nothing else settles their voice. The engine heard somebody
+    /// other than us, who spoke before them, and following the last speaker
+    /// would make their answer ours, and a second voice of ours of them.
+    @Test("A voice heard only in a mute's first moments is the far end's")
+    func onlyLineOfAVoiceAsWeMuted() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amanu-muted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mic = dir.appendingPathComponent("mic.caf")
+        let system = dir.appendingPathComponent("system.caf")
+        try Self.writeTrack(to: mic, seconds: 19, bursts: [(0.5, 4.6), (14, 16)], gain: 0.08)
+        try Self.writeTrack(to: system, seconds: 19, bursts: [(5.0, 6.2), (8, 10), (16.5, 18.5)], gain: 0.1)
+
+        #expect(
+            SpeakerAttribution.resolve(
+                segments: [
+                    Self.seg(0.6, 4.5, "A"), Self.seg(5.15, 6.1, "C"), Self.seg(8.1, 9.9, "B"),
+                    Self.seg(14.1, 15.9, "A"), Self.seg(16.6, 18.4, "B"),
+                ],
+                mic: mic, micOffset: 0, system: system, systemOffset: 0, micMuted: [4.85..<13.5])
+                == ["me", "them B", "them A", "me", "them A"])
+    }
+
     /// How loud the far end's echo runs is measured over the mic as it was
     /// recorded. Over the mic the mix carried, a mute through a sixth of the
     /// far end's talk reads as no echo at all, the quietest tenth being
